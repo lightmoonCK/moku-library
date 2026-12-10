@@ -3,218 +3,165 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>墨库 MOKU · 全网电子书检索与 TXT 导出</title>
-<meta name="description" content="墨库：聚合 Project Gutenberg、Open Library、Internet Archive、中文与英文维基文库，一次检索，直接下载公开全文 TXT。" />
+<title>墨库 MOKU · 公开书源检索与全文导出</title>
+<meta name="description" content="墨库：一次检索并行聚合 Project Gutenberg、Open Library、Internet Archive、中文维基文库与 Google Books，命中公开全文可直接导出 UTF-8 TXT。" />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-<div class="grain" aria-hidden="true"></div>
 
-<header class="site-head">
+<header class="top">
   <a class="brand" href="#top" aria-label="墨库首页">
-    <span class="seal" aria-hidden="true">墨</span>
-    <span class="brand-text">
-      <b>墨库</b>
-      <small>MOKU LIBRARY</small>
-    </span>
+    <span class="brand-mark" aria-hidden="true">墨</span>
+    <span class="brand-text"><b>墨库</b><em>MOKU</em></span>
   </a>
-
   <nav class="nav" aria-label="主导航">
-    <a href="#searchForm" class="nav-link is-active"><i>01</i>检索</a>
-    <button type="button" class="nav-link" id="openSources"><i>02</i>书源</button>
-    <a href="#about" class="nav-link"><i>03</i>关于</a>
+    <a href="#searchForm">检索</a>
+    <button type="button" id="openSources">书源</button>
+    <a href="#about">关于</a>
   </nav>
-
-  <div class="head-status">
-    <span class="pulse" aria-hidden="true"></span>
-    <span>5 个公开书源</span>
+  <div class="top-meta">
+    <span id="srcSummary">5 个公开书源</span>
+    <kbd>/</kbd>
   </div>
 </header>
 
 <main id="top">
-  <section class="hero" id="hero">
-    <div class="hero-grid">
+
+  <section class="hero">
+    <div class="grid">
+      <div class="hero-index">
+        <span>01</span>
+        <em>SEARCH</em>
+      </div>
+
       <div class="hero-main">
-        <p class="kicker">OPEN SHELF · 公开书库 · NO.02</p>
-        <h1>把想读的书，<br>从<span class="ink">全网</span>找回来。</h1>
-        <p class="lede">一次检索，并行聚合 Project Gutenberg、Open Library、Internet Archive、中文与英文维基文库。命中公开全文的书，直接下载干净的 TXT，无广告、无捆绑、无需登录。</p>
+        <h1>一次检索，<br />把公开全文的书找回来。</h1>
+        <p class="lede">并行聚合 5 个公开书源，按书名与作者去重合并。只有命中公开全文的书才给下载；只有书目的会明确告诉你，不拿别的东西凑数。</p>
 
-        <form class="catalog-card" id="searchForm" autocomplete="off" role="search">
-          <span class="card-tab" aria-hidden="true">SEARCH / 检索</span>
-          <div class="card-head">
-            <span class="card-no">索书号 / MOKU–2026–0001</span>
-            <span class="card-state">INDEX CARD</span>
+        <form class="search" id="searchForm" role="search" autocomplete="off">
+          <label class="search-label" for="q">书名 · 作者</label>
+          <div class="search-row">
+            <input id="q" name="q" type="search" placeholder="三体 / 东野圭吾 / 狂人日记" maxlength="48" spellcheck="false" autocomplete="off" aria-label="搜索电子书" />
+            <button type="submit" class="btn-primary">检索</button>
           </div>
-
-          <div class="card-field">
-            <label for="q">书名 · 作者 · 你记得的那句话</label>
-            <div class="field-row">
-              <input id="q" name="q" type="search" placeholder="例如：三体、东野圭吾、明朝" maxlength="48" autocomplete="off" spellcheck="false" aria-label="搜索电子书" />
-              <button type="submit" class="search-btn">
-                <span>检索</span>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-              </button>
-            </div>
-          </div>
-
-          <div class="card-foot">
-            <span class="try">试试</span>
-            <div class="hot-chips">
+          <div class="search-foot">
+            <span class="label">试试</span>
+            <div class="chips" id="hotChips">
               <button type="button" data-q="三体">三体</button>
               <button type="button" data-q="东野圭吾">东野圭吾</button>
-              <button type="button" data-q="明朝">明朝</button>
-              <button type="button" data-q="三毛">三毛</button>
-              <button type="button" data-q="科幻">科幻</button>
+              <button type="button" data-q="狂人日记">狂人日记</button>
+              <button type="button" data-q="百年孤独">百年孤独</button>
+              <button type="button" data-q="Pride and Prejudice">Pride and Prejudice</button>
             </div>
-            <span class="kbd">按 <kbd>/</kbd> 聚焦</span>
           </div>
         </form>
       </div>
 
-      <aside class="hero-side" aria-label="站内数据">
-        <div class="stat">
-          <b>5</b>
-          <span>个公开书源</span>
-        </div>
-        <div class="stat">
-          <b>0</b>
-          <span>广告 · 免登录</span>
-        </div>
-        <div class="stat">
-          <b>TXT</b>
-          <span>公开全文直出</span>
-        </div>
-        <p class="side-label" aria-hidden="true">SEARCH · THE · WHOLE · SHELF</p>
+      <aside class="hero-side" aria-label="检索规则">
+        <dl class="rules">
+          <div>
+            <dt>相关性</dt>
+            <dd>只放行书名或作者命中查询的结果，其余降级或丢弃。</dd>
+          </div>
+          <div>
+            <dt>全文</dt>
+            <dd>导出前校验正文可读性与书名身份，对不上就拒绝。</dd>
+          </div>
+          <div>
+            <dt>书源</dt>
+            <dd>单源超时或限流不影响其他书源，失败原因逐条可见。</dd>
+          </div>
+        </dl>
       </aside>
-    </div>
-
-    <div class="ticker" aria-label="正在聚合的书源">
-      <div class="ticker-track">
-        <span>Project Gutenberg</span><i>·</i><span>Open Library</span><i>·</i><span>Internet Archive</span><i>·</i><span>英文维基文库</span><i>·</i><span>公共领域全文</span><i>·</i><span>扫描本 OCR</span><i>·</i><span>书目元数据</span><i>·</i><span>UTF-8 TXT</span><i>·</i>
-        <span>Project Gutenberg</span><i>·</i><span>Open Library</span><i>·</i><span>Internet Archive</span><i>·</i><span>英文维基文库</span><i>·</i><span>公共领域全文</span><i>·</i><span>扫描本 OCR</span><i>·</i><span>书目元数据</span><i>·</i><span>UTF-8 TXT</span><i>·</i>
-      </div>
     </div>
   </section>
 
   <section class="results" id="results" hidden>
-    <div class="results-inner">
-      <div class="results-head">
-        <div class="query-summary">
-          <p class="kicker">SEARCH RESULT</p>
+    <div class="grid">
+
+      <div class="res-head">
+        <div class="res-title">
+          <span class="idx">02</span>
           <h2>关于「<span id="queryText"></span>」</h2>
-          <p class="summary" id="summaryText" aria-live="polite"></p>
-          <div class="source-status" id="sourceStatus" aria-live="polite"></div>
-          <p class="offline-note" id="offlineNote" hidden></p>
         </div>
-        <div class="sort" role="group" aria-label="结果排序">
-          <span class="sort-label">SORT</span>
-          <button type="button" class="sort-btn is-active" data-sort="relevance">相关度</button>
-          <button type="button" class="sort-btn" data-sort="rating">评分</button>
-          <button type="button" class="sort-btn" data-sort="popularity">热度</button>
+        <p class="summary" id="summaryText" aria-live="polite"></p>
+      </div>
+
+      <div class="src-strip" id="sourceStatus" aria-live="polite"></div>
+
+      <div class="toolbar">
+        <div class="seg" id="stateFilter" role="group" aria-label="结果类型"></div>
+        <div class="seg" id="catFilter" role="group" aria-label="分类"></div>
+        <div class="seg seg-right" id="sortFilter" role="group" aria-label="排序">
+          <button type="button" data-sort="relevance" class="is-active">相关度</button>
+          <button type="button" data-sort="rating">评分</button>
+          <button type="button" data-sort="popularity">热度</button>
+          <button type="button" data-sort="year">年份</button>
         </div>
       </div>
 
-      <div class="filter-bar">
-        <div class="filters" id="filters" role="group" aria-label="分类筛选"></div>
-        <span class="filter-count" id="filterCount"></span>
-      </div>
+      <div class="list" id="resultList"></div>
+      <div class="loose" id="looseBox" hidden></div>
 
-      <div class="result-list" id="resultList"></div>
     </div>
   </section>
 
   <section class="about" id="about">
-    <div class="about-inner">
-      <p class="kicker">HOW IT WORKS · 使用方式</p>
-      <div class="steps">
-        <div class="step">
-          <span class="step-no">01</span>
-          <h3>一次检索</h3>
-          <p>输入书名、作者或任何关键词，墨库同时向 Project Gutenberg、Open Library、Internet Archive、中文与英文维基文库发起查询，并按书名与作者合并去重。</p>
-        </div>
-        <div class="step">
-          <span class="step-no">02</span>
-          <h3>挑一个版本</h3>
-          <p>按评分、热度或相关度排序，优先选择标注「可下载全文」的条目，直接拿到公开书源提供的正文。</p>
-        </div>
-        <div class="step">
-          <span class="step-no">03</span>
-          <h3>导出 TXT</h3>
-          <p>命中公开全文时拉取原文并保存为 UTF-8 TXT；找不到全文时会直接说明原因——版权保护期、原件下架或扫描件无法识别，绝不拿书目信息冒充正文。</p>
-        </div>
+    <div class="grid">
+      <div class="about-head">
+        <span class="idx">03</span>
+        <h2>它怎么工作</h2>
       </div>
-      <p class="about-note">墨库本身不存储任何书籍文件，全部书目与正文都来自公开书源；请遵守各书源的版权与使用条款。</p>
+      <ol class="steps">
+        <li>
+          <span>01</span>
+          <h3>并行检索</h3>
+          <p>同时向 5 个公开书源发起查询，快源先出结果，慢源不阻塞整体。</p>
+        </li>
+        <li>
+          <span>02</span>
+          <h3>相关性闸门</h3>
+          <p>按书名与作者命中打分：精确、相关、弱相关三级；完全无关的直接丢弃。</p>
+        </li>
+        <li>
+          <span>03</span>
+          <h3>校验后导出</h3>
+          <p>解析真实正文地址，校验可读性与书名身份，通过后才流式导出 UTF-8 TXT。</p>
+        </li>
+      </ol>
     </div>
   </section>
+
 </main>
 
-<footer class="site-foot">
-  <div class="foot-left">
-    <span class="seal seal-sm" aria-hidden="true">墨</span>
-    <span>墨库 MOKU · 为读而建</span>
-  </div>
-  <p class="foot-note">书目与全文来自各公开书源 · 版权归原作者与书源所有</p>
-  <div class="foot-links">
-    <button type="button" id="footSources">书源说明</button>
-    <span>© 2026</span>
+<footer class="foot">
+  <div class="grid foot-grid">
+    <span class="foot-brand">墨库 MOKU</span>
+    <span class="foot-note">书目与全文来自各公开书源 · 版权归原作者与书源所有</span>
+    <button type="button" class="link-btn" id="footSources">书源说明</button>
   </div>
 </footer>
 
-<!-- 详情弹窗 -->
-<div class="modal" id="bookModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
-  <div class="modal-backdrop" data-close></div>
-  <div class="modal-panel">
-    <button type="button" class="modal-close" data-close aria-label="关闭">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
-    <div class="modal-cover" id="modalCover"></div>
-    <div class="modal-body">
-      <p class="kicker" id="modalCat">NOVEL</p>
-      <h2 id="modalTitle">书名</h2>
-      <p class="modal-author" id="modalAuthor">作者</p>
-      <p class="modal-blurb" id="modalBlurb"></p>
-      <dl class="modal-facts">
-        <div><dt>页数</dt><dd id="modalWords"></dd></div>
-        <div><dt>评分</dt><dd id="modalRating"></dd></div>
-        <div><dt>文件</dt><dd id="modalSize"></dd></div>
-        <div><dt>收录</dt><dd id="modalYear"></dd></div>
-      </dl>
-      <div class="modal-sources">
-        <span class="modal-src-label">可用书源</span>
-        <div class="src-chips" id="modalSources"></div>
-        <a class="modal-link" id="modalLink" target="_blank" rel="noopener" hidden>打开原书源条目 →</a>
-      </div>
-      <button type="button" class="download-btn modal-dl" id="modalDownload">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
-        下载 TXT
-      </button>
-    </div>
+<dialog class="sheet" id="bookModal" aria-labelledby="modalTitle">
+  <form method="dialog" class="sheet-close-form">
+    <button class="sheet-close" aria-label="关闭">×</button>
+  </form>
+  <div class="sheet-body" id="modalBody"></div>
+</dialog>
+
+<dialog class="sheet" id="sourcesModal" aria-labelledby="sourcesTitle">
+  <form method="dialog" class="sheet-close-form">
+    <button class="sheet-close" aria-label="关闭">×</button>
+  </form>
+  <div class="sheet-body">
+    <h2 id="sourcesTitle">书源状态</h2>
+    <p class="sheet-note">每次检索实时探测。单一书源超时或限流不会影响其他书源。</p>
+    <div id="sourceGrid"></div>
   </div>
-</div>
+</dialog>
 
-<!-- 书源面板 -->
-<div class="modal" id="sourcesModal" role="dialog" aria-modal="true" aria-labelledby="sourcesTitle" hidden>
-  <div class="modal-backdrop" data-close></div>
-  <div class="modal-panel modal-panel-flat">
-    <button type="button" class="modal-close" data-close aria-label="关闭">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
-    <div class="modal-body">
-      <p class="kicker">SOURCES · 5 ONLINE</p>
-      <h2 id="sourcesTitle">墨库的书源</h2>
-      <p class="modal-blurb">检索时同时请求下列公开书源，命中结果按书名与作者去重合并，优先保留可下载全文的版本。</p>
-      <div class="source-grid" id="sourceGrid"></div>
-      <p class="modal-foot-note">书源状态在每次检索时实时探测；单一书源超时或限流不会影响整体结果。所有正文均来自公开书源，本站不存储书籍文件。</p>
-    </div>
-  </div>
-</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<div class="toast" id="toast" role="status" aria-live="polite">
-  <span class="toast-dot" aria-hidden="true"></span>
-  <span id="toastText">已开始下载</span>
-</div>
-
-<script src="books.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

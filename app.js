@@ -1,416 +1,535 @@
-/* 墨库 · 公开书源检索与 TXT 导出 */
+/* 墨库 · 检索与全文导出（前端）
+ * 检索走 NDJSON 流：每个书源一落地就重绘一次，慢源不阻塞快源；
+ * 下载走分阶段进度，失败时给出具体原因，并支持重试与换书源。 */
 (function () {
   "use strict";
 
-  const $ = (sel, root = document) => root.querySelector(sel);
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const enc = encodeURIComponent;
+  const esc = (str) =>
+    String(str == null ? "" : str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const SOURCE_LIST = [
+    { id: "gutenberg", name: "Project Gutenberg", site: "https://www.gutenberg.org", note: "公共领域全文 · 直接给 TXT" },
+    { id: "openlibrary", name: "Open Library", site: "https://openlibrary.org", note: "书目元数据 · 评分与页数" },
+    { id: "archive", name: "Internet Archive", site: "https://archive.org", note: "扫描本 OCR 全文" },
+    { id: "wikisource", name: "中文维基文库", site: "https://zh.wikisource.org", note: "公版中文古籍与名篇" },
+    { id: "googlebooks", name: "Google Books", site: "https://books.google.com", note: "书目 · 简介 · 评分（补充源）" }
+  ];
+
+  const HOT = ["三体", "东野圭吾", "狂人日记", "百年孤独", "Pride and Prejudice"];
+  const LEVEL_LABEL = { exact: "精确命中", strong: "相关", weak: "弱相关" };
+  const LEVEL_RANK = { exact: 3, strong: 2, weak: 1 };
+  const STATUS_LABEL = { ok: "正常", timeout: "超时", quota: "配额受限", error: "不可用", skipped: "已跳过", idle: "待检索" };
+  const CERT_LABEL = { verified: "已校验", likely: "待校验", guess: "猜测" };
 
   const els = {
     form: $("#searchForm"),
     input: $("#q"),
     results: $("#results"),
-    resultList: $("#resultList"),
     queryText: $("#queryText"),
     summary: $("#summaryText"),
     sourceStatus: $("#sourceStatus"),
-    offlineNote: $("#offlineNote"),
-    filters: $("#filters"),
-    filterCount: $("#filterCount"),
+    stateFilter: $("#stateFilter"),
+    catFilter: $("#catFilter"),
+    sortFilter: $("#sortFilter"),
+    resultList: $("#resultList"),
+    looseBox: $("#looseBox"),
+    srcSummary: $("#srcSummary"),
     toast: $("#toast"),
-    toastText: $("#toastText"),
     bookModal: $("#bookModal"),
+    modalBody: $("#modalBody"),
     sourcesModal: $("#sourcesModal"),
     sourceGrid: $("#sourceGrid")
   };
 
-  /* 与 functions/api/search.js 保持一致的书源清单 */
-  const SOURCE_LIST = [
-    { id: "gutenberg", name: "Project Gutenberg", site: "https://www.gutenberg.org", note: "公共领域全文 · 可直接下载 TXT" },
-    { id: "openlibrary", name: "Open Library", site: "https://openlibrary.org", note: "全球书目元数据 · 含评分与页数" },
-    { id: "archive", name: "Internet Archive", site: "https://archive.org", note: "扫描本 OCR 全文 · 覆盖中英文" },
-    { id: "wikisource", name: "中文维基文库", site: "https://zh.wikisource.org", note: "中文古籍与公版名篇全文 · 可直接下载" },
-    { id: "enwikisource", name: "英文维基文库", site: "https://en.wikisource.org", note: "英文公版名著全文 · 可直接下载" }
-  ];
-
-  const HOT = ["三体", "东野圭吾", "红楼梦", "三毛", "science fiction"];
-
   const state = {
     query: "",
     books: [],
-    filter: "全部",
-    sort: "relevance",
-    current: null,
+    loose: [],
+    sources: [],
+    dropped: 0,
+    took: 0,
+    partial: false,
+    cached: false,
+    streaming: false,
     loading: false,
-    offline: false,
-    status: [],
-    took: 0
+    error: "",
+    filterState: "all",
+    filterCat: "全部",
+    sort: "relevance",
+    current: null
   };
 
+  const rowState = new Map();
+  let searchCtrl = null;
   let toastTimer = null;
-  let progressTimer = null;
+  let loadingTimer = null;
+  let loadingStarted = 0;
 
-  /* ---------- helpers ---------- */
-  const esc = (str) =>
-    String(str == null ? "" : str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-  const hashPalette = (str) => {
-    let h = 0;
-    for (let i = 0; i < String(str).length; i++) h = (h * 31 + String(str).charCodeAt(i)) % 8;
-    return h + 1;
-  };
+  /* ---------- 小工具 ---------- */
 
   function toast(msg, ms) {
-    els.toastText.textContent = msg;
+    els.toast.textContent = msg;
     els.toast.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => els.toast.classList.remove("show"), ms || 3200);
+    toastTimer = setTimeout(() => els.toast.classList.remove("show"), ms || 3600);
   }
 
-  function fetchWithTimeout(url, ms) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ms);
-    return fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+  const findBook = (id) => state.books.find((b) => b.id === id) || state.loose.find((b) => b.id === id) || null;
+  const hasFulltext = (book) => (book.fulltext || []).length > 0;
+  const matchLevel = (book) => (book.match && book.match.level) || "strong";
+
+  function certaintyOf(book) {
+    const list = book.fulltext || [];
+    if (!list.length) return null;
+    if (list.some((f) => f.certainty === "verified")) return "verified";
+    if (list.some((f) => f.certainty === "likely")) return "likely";
+    return "guess";
   }
 
-  /* ---------- 数据归一化 ---------- */
-  function prepareRemote(raw) {
-    return {
-      id: raw.id || raw.title,
-      title: raw.title || "未命名",
-      author: raw.author || "佚名",
-      year: raw.year || null,
-      cat: raw.cat || "其他",
-      tags: Array.isArray(raw.tags) ? raw.tags.filter(Boolean) : [],
-      rating: typeof raw.rating === "number" ? raw.rating : null,
-      pages: raw.pages || null,
-      popularity: raw.popularity || 0,
-      blurb: raw.blurb || "",
-      cover: raw.cover || null,
-      txt: raw.txt || null,
-      link: raw.link || null,
-      sources: Array.isArray(raw.sources) ? raw.sources : [],
-      p: hashPalette(raw.title || ""),
-      demo: false
-    };
+  function fulltextBadge(book) {
+    const c = certaintyOf(book);
+    if (c === "verified") return '<span class="badge badge-full">全文 · 已校验</span>';
+    if (c === "likely") return '<span class="badge badge-likely">全文 · 待校验</span>';
+    if (c === "guess") return '<span class="badge badge-weak">可能有全文</span>';
+    return '<span class="badge">仅书目</span>';
   }
 
-  function prepareLocal(raw) {
-    return {
-      id: raw.id,
-      title: raw.title,
-      author: raw.author,
-      year: raw.year || null,
-      cat: raw.cat || "其他",
-      tags: raw.tags || [],
-      rating: typeof raw.rating === "number" ? raw.rating : null,
-      pages: null,
-      popularity: 0,
-      blurb: raw.blurb || "",
-      cover: null,
-      txt: null,
-      link: null,
-      sources: (raw.sources || []).map((name) => ({ name: name, site: null })),
-      p: raw.p || hashPalette(raw.title || ""),
-      demo: true,
-      related: !!raw.related
-    };
-  }
-
-  /* ---------- 排序与打分 ---------- */
-  const scoreOf = (book, q) => {
-    const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
-    let s = (book.rating || 0) * 2;
-    tokens.forEach((t) => {
-      const title = book.title.toLowerCase();
-      if (title === t) s += 90;
-      else if (title.includes(t)) s += 48;
-      /* 搜作者名时，作者本人的书要排在「写某某的传记」前面 */
-      const authors = book.author.toLowerCase().split(/\s*[\/、,，;；]\s*/).filter(Boolean);
-      if (authors.includes(t)) s += 80;
-      else if (book.author.toLowerCase().includes(t)) s += 34;
-      if (book.cat.toLowerCase().includes(t)) s += 20;
-      if (book.tags.some((tag) => tag.toLowerCase().includes(t))) s += 14;
-      if (book.year && String(book.year).includes(t)) s += 8;
-    });
-    if (book.txt) s += 10;
-    return s;
+  const sourceShort = (s) => {
+    if (!s || s.status === "idle") return "待检索";
+    if (s.status === "ok") return `${s.count} 条 · ${s.ms || 0} ms`;
+    if (s.status === "skipped") return "已跳过";
+    return STATUS_LABEL[s.status] || s.status;
   };
 
-  const byRelevance = (q) => (a, b) => scoreOf(b, q) - scoreOf(a, q);
-  const byRating = (a, b) => (b.rating == null ? -1 : b.rating) - (a.rating == null ? -1 : a.rating);
-  const byPopularity = (a, b) => (b.popularity || 0) - (a.popularity || 0);
+  const sourceLong = (s) => {
+    if (!s || s.status === "idle") return "待检索";
+    if (s.status === "ok") {
+      return `正常 · ${s.count} 条 · ${s.ms || 0} ms` + (s.degraded ? " · 已降权" : "");
+    }
+    if (s.status === "skipped") return s.note || "已跳过";
+    return (STATUS_LABEL[s.status] || s.status) + (s.error ? " · " + s.error : "");
+  };
 
-  /* ---------- 封面 ---------- */
-  function coverHTML(book, cls = "") {
+  function coverHTML(book) {
     const img = book.cover
       ? `<img src="${esc(book.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`
       : "";
-    return `<div class="cover ${cls}" data-p="${book.p}">
-      ${img}
-      <span class="cover-title">${esc(book.title)}</span>
-      <span class="cover-author">${esc(book.author)}</span>
-    </div>`;
+    const initial = esc(String(book.title || "书").trim().slice(0, 1) || "书");
+    return `<span class="cover">${img}<span class="cover-fallback">${initial}</span></span>`;
   }
 
-  /* ---------- 检索中状态 ---------- */
-  function showLoading() {
-    const sk = `
-      <div class="sk-row">
-        <span class="sk sk-score" style="width:22px;height:10px"></span>
-        <span class="sk sk-cover"></span>
-        <span><span class="sk sk-title"></span><span class="sk sk-meta"></span></span>
-        <span class="sk sk-score"></span>
-        <span class="sk sk-btn"></span>
-      </div>`;
+  /* ---------- 渲染 ---------- */
 
-    els.resultList.innerHTML = `
-      <div class="loading">
-        <div class="loading-line">
-          <span class="loading-src">正在连接 ${esc(SOURCE_LIST[0].name)}…</span>
-          <span class="loading-count">${SOURCE_LIST.length} 个公开书源并行检索</span>
-        </div>
-        <div class="loading-bar"><i></i></div>
-        ${sk.repeat(4)}
-      </div>`;
+  function renderSourceStrip() {
+    const list = state.sources.length
+      ? state.sources
+      : SOURCE_LIST.map((d) => ({ id: d.id, name: d.name, status: "idle", count: 0, ms: 0 }));
 
-    let step = 0;
-    clearInterval(progressTimer);
-    progressTimer = setInterval(() => {
-      step += 1;
-      const el = $(".loading-src", els.resultList);
-      if (!el) return clearInterval(progressTimer);
-      const src = SOURCE_LIST[step % SOURCE_LIST.length];
-      el.textContent = "正在连接 " + src.name + "…";
-    }, 900);
-  }
-
-  /* ---------- 结果渲染 ---------- */
-  function renderSourceStatus() {
-    if (!els.sourceStatus) return;
-    if (!state.status.length) {
-      els.sourceStatus.innerHTML = "";
-      return;
-    }
-    els.sourceStatus.innerHTML = state.status
-      .map((s) => {
-        const cls = s.status === "ok" ? "is-ok" : s.status === "timeout" || s.status === "quota" ? "is-warn" : "is-off";
-        const label =
-          s.status === "ok" ? s.count + " 条"
-            : s.status === "timeout" ? "超时"
-              : s.status === "quota" ? "配额受限"
-                : "不可用";
-        return `<span class="src-state ${cls}"><i></i>${esc(s.name)}<em>${esc(label)}</em></span>`;
-      })
-      .join("");
-  }
-
-  function renderResults() {
-    const matched = state.books;
-    const cats = ["全部", ...Array.from(new Set(matched.map((b) => b.cat)))];
-
-    els.filters.innerHTML = cats
+    els.sourceStatus.innerHTML = list
       .map(
-        (c) =>
-          `<button type="button" class="filter-btn${c === state.filter ? " is-active" : ""}" data-cat="${esc(c)}">${esc(c)}</button>`
+        (s) =>
+          `<span class="src" data-status="${esc(s.status)}" title="${esc(sourceLong(s))}"><i></i><b>${esc(s.name)}</b><em>${esc(sourceShort(s))}</em></span>`
       )
       .join("");
 
-    let view = state.filter === "全部" ? matched.slice() : matched.filter((b) => b.cat === state.filter);
+    const okCount = state.sources.filter((s) => s.status === "ok").length;
+    els.srcSummary.textContent = state.sources.length
+      ? `${okCount} / ${state.sources.length} 个书源可用`
+      : `${SOURCE_LIST.length} 个公开书源`;
+  }
 
-    if (state.sort === "rating") view.sort(byRating);
-    else if (state.sort === "popularity") view.sort(byPopularity);
-    else view.sort(byRelevance(state.query));
+  function renderToolbar() {
+    const full = state.books.filter(hasFulltext).length;
+    const items = [
+      { key: "all", label: "全部", count: state.books.length },
+      { key: "full", label: "有全文", count: full },
+      { key: "meta", label: "仅书目", count: state.books.length - full },
+      { key: "weak", label: "弱相关", count: state.loose.length }
+    ];
 
-    els.filterCount.textContent = `显示 ${view.length} / ${matched.length} 条`;
+    els.stateFilter.innerHTML = items
+      .map(
+        (it) =>
+          `<button type="button" data-state="${it.key}" class="${state.filterState === it.key ? "is-active" : ""}"${
+            it.count ? "" : " disabled"
+          }>${it.label}<span class="count">${it.count}</span></button>`
+      )
+      .join("");
 
+    const pool = state.filterState === "weak" ? state.loose : state.books;
+    const cats = ["全部"].concat(Array.from(new Set(pool.map((b) => b.cat).filter(Boolean))));
+    if (!cats.includes(state.filterCat)) state.filterCat = "全部";
+    els.catFilter.innerHTML = cats
+      .map((c) => `<button type="button" data-cat="${esc(c)}" class="${state.filterCat === c ? "is-active" : ""}">${esc(c)}</button>`)
+      .join("");
+
+    Array.from(els.sortFilter.querySelectorAll("button")).forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.sort === state.sort);
+    });
+  }
+
+  function visibleBooks() {
+    let list;
+    if (state.filterState === "weak") list = state.loose.slice();
+    else if (state.filterState === "full") list = state.books.filter(hasFulltext);
+    else if (state.filterState === "meta") list = state.books.filter((b) => !hasFulltext(b));
+    else list = state.books.slice();
+
+    if (state.filterCat !== "全部") list = list.filter((b) => b.cat === state.filterCat);
+
+    if (state.sort === "rating") {
+      list.sort((a, b) => (b.rating == null ? -1 : b.rating) - (a.rating == null ? -1 : a.rating));
+    } else if (state.sort === "popularity") {
+      list.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+    } else if (state.sort === "year") {
+      list.sort((a, b) => (b.year || 0) - (a.year || 0));
+    } else {
+      list.sort(
+        (a, b) =>
+          (LEVEL_RANK[matchLevel(b)] || 0) - (LEVEL_RANK[matchLevel(a)] || 0) ||
+          ((b.match && b.match.score) || 0) - ((a.match && a.match.score) || 0)
+      );
+    }
+    return list;
+  }
+
+  function statusHTML(book) {
+    const st = rowState.get(book.id);
+    if (!st) return "";
+
+    if (st.phase === "running") {
+      const stage = st.stage === "resolve" ? "解析正文地址" : st.stage === "verify" ? "校验正文" : "传输正文";
+      return `<div class="dl">
+        <span class="dl-stage">${stage}</span>
+        <span class="dl-bar"><i></i></span>
+        <span class="dl-size">${st.got ? Math.max(1, Math.round(st.got / 1024)) + " KB" : ""}</span>
+        <button type="button" class="dl-cancel" data-cancel="${esc(book.id)}">取消</button>
+      </div>`;
+    }
+
+    if (st.phase === "done") {
+      return `<div class="dl"><span class="dl-done">已导出 ${Math.round(st.bytes / 1000)} 千字${
+        st.source ? " · " + esc(st.source) : ""
+      }${st.verified ? " · 书名已校验" : " · 书名未校验"}</span></div>`;
+    }
+
+    if (st.phase === "error") {
+      const err = st.error || {};
+      const canNext = st.candIndex != null && (book.fulltext || []).length > st.candIndex + 1;
+      return `<div class="dl-error">
+        <b>${esc(err.message || "导出失败")}</b>
+        ${err.hint ? `<span>${esc(err.hint)}</span>` : ""}
+        <span class="dl-actions">
+          <button type="button" data-again="${esc(book.id)}">重试</button>
+          ${canNext ? `<button type="button" data-next="${esc(book.id)}">换书源</button>` : ""}
+          <button type="button" data-clear="${esc(book.id)}">收起</button>
+        </span>
+      </div>`;
+    }
+
+    return "";
+  }
+
+  function rowHTML(book, i) {
+    const meta = [`<b>${esc(book.author)}</b>`];
+    if (book.cat && book.cat !== "其他") meta.push(esc(book.cat));
+    if (book.year) meta.push(esc(book.year));
+    if (book.pages) meta.push(book.pages + " 页");
+    meta.push((book.sources || []).length + " 个书源");
+
+    const rating = book.rating
+      ? `<b>${book.rating.toFixed(1)}</b><span>评分</span>`
+      : '<b class="score-na">—</b><span>暂无评分</span>';
+
+    const st = rowState.get(book.id);
+    const running = !!(st && st.phase === "running");
+
+    return `<article class="row" data-id="${esc(book.id)}">
+      <span class="row-idx">${String(i + 1).padStart(3, "0")}</span>
+      ${coverHTML(book)}
+      <div class="row-info">
+        <h3 class="row-title">${esc(book.title)}</h3>
+        <p class="row-meta">${meta.join("<i>·</i>")}</p>
+        ${book.blurb ? `<p class="row-blurb">${esc(book.blurb)}</p>` : ""}
+      </div>
+      <div class="row-state">
+        ${fulltextBadge(book)}
+        <span class="badge badge-match">${esc(LEVEL_LABEL[matchLevel(book)] || "相关")}</span>
+      </div>
+      <div class="row-score">${rating}</div>
+      <div class="row-actions">
+        <button type="button" class="btn-dl" data-dl="${esc(book.id)}"${running ? " disabled" : ""}>${
+          hasFulltext(book) ? "下载 TXT" : "查找全文"
+        }</button>
+        <button type="button" class="btn-ghost" data-open="${esc(book.id)}">详情</button>
+      </div>
+      <div class="row-status">${statusHTML(book)}</div>
+    </article>`;
+  }
+
+  function renderLoose() {
+    if (state.filterState === "weak" || !state.loose.length) {
+      els.looseBox.hidden = true;
+      els.looseBox.innerHTML = "";
+      return;
+    }
+    els.looseBox.hidden = false;
+    els.looseBox.innerHTML = `<div class="loose-head">
+        <h3>相关度较低的结果</h3>
+        <span>${state.loose.length} 条 · 只在标签或简介里命中查询词</span>
+      </div>${state.loose.map((b, i) => rowHTML(b, i)).join("")}`;
+  }
+
+  function renderLoading() {
+    const sk = `<div class="sk-row"><span class="sk"></span><span class="sk sk-cover"></span><span><span class="sk sk-title"></span><span class="sk sk-meta"></span></span><span class="sk sk-score"></span><span class="sk sk-btn"></span></div>`;
+    els.resultList.innerHTML = `<div class="loading">
+      <div class="loading-line"><span id="loadingText">正在连接书源…</span><span>${SOURCE_LIST.length} 个书源并行</span></div>
+      <div class="loading-bar"><i></i></div>
+      ${sk.repeat(4)}
+    </div>`;
+    els.looseBox.hidden = true;
+    els.looseBox.innerHTML = "";
+  }
+
+  function renderEmpty() {
+    const hasAny = state.books.length || state.loose.length;
+    const failed = state.sources.filter((s) => s.status !== "ok" && s.status !== "skipped" && s.status !== "idle");
+
+    let reason;
+    if (state.error) reason = "检索接口出错：" + state.error;
+    else if (hasAny) reason = "当前筛选条件下没有条目。";
+    else if (failed.length) reason = "以下书源本次没有返回结果：" + failed.map((s) => `${s.name}（${sourceShort(s)}）`).join("、");
+    else reason = "公开书源里没有书名或作者命中该查询的条目，换个更具体的书名或作者试试。";
+
+    els.resultList.innerHTML = `<div class="empty">
+      <h3>${hasAny ? "没有符合筛选的条目" : "没有命中「" + esc(state.query) + "」"}</h3>
+      <p>${esc(reason)}</p>
+      <div class="empty-actions">
+        <button type="button" class="btn-primary" data-retry>重新检索</button>
+        ${hasAny ? '<button type="button" class="btn-ghost" data-reset>清除筛选</button>' : ""}
+        ${HOT.map((h) => `<button type="button" class="btn-ghost" data-q="${esc(h)}">${esc(h)}</button>`).join("")}
+      </div>
+    </div>`;
+    els.looseBox.hidden = true;
+    els.looseBox.innerHTML = "";
+  }
+
+  function renderList() {
+    if (state.loading && !state.books.length && !state.loose.length) {
+      renderLoading();
+      return;
+    }
+    const view = visibleBooks();
     if (!view.length) {
-      els.resultList.innerHTML = `
-        <div class="empty">
-          <span class="empty-mark">空</span>
-          <h3>「${esc(state.query)}」还没有落在架上</h3>
-          <p>换个书名、作者，或者试试下面这些关键词。</p>
-          <div class="empty-chips">
-            ${HOT.map((h) => `<button type="button" data-q="${esc(h)}">${esc(h)}</button>`).join("")}
-          </div>
-        </div>`;
+      renderEmpty();
+      return;
+    }
+    els.resultList.innerHTML = view.map((b, i) => rowHTML(b, i)).join("");
+    renderLoose();
+  }
+
+  function renderSummary() {
+    if (state.loading && !state.books.length && !state.loose.length) {
+      els.summary.textContent = `已等待 ${((Date.now() - loadingStarted) / 1000).toFixed(1)} 秒`;
+      return;
+    }
+    if (state.error) {
+      els.summary.textContent = "检索失败：" + state.error;
       return;
     }
 
-    els.resultList.innerHTML = view
-      .map((book, i) => {
-        const idx = String(i + 1).padStart(3, "0");
-        const facts = [];
-        if (book.pages) facts.push(book.pages + " 页");
-        facts.push(book.txt ? "可下载全文" : "可检索全文");
-        facts.push(book.sources.length + " 个书源");
-
-        const chips = book.sources.slice(0, 3)
-          .map((s) => `<span class="src-chip">${esc(s.name)}</span>`)
-          .join("");
-        const more = book.sources.length > 3 ? `<span class="src-chip">+${book.sources.length - 3}</span>` : "";
-
-        const ratingCell = book.rating
-          ? `<b>${book.rating.toFixed(1)}</b><span>评分</span>`
-          : `<b class="score-na">—</b><span>暂无评分</span>`;
-
-        return `
-        <article class="result" data-id="${esc(book.id)}" style="--i:${Math.min(i, 11)}">
-          <span class="idx">${idx}</span>
-          ${coverHTML(book)}
-          <div class="result-info">
-            <div class="r-title-row">
-              <h3>${esc(book.title)}</h3>
-              <span class="cat-tag">${esc(book.cat)}</span>
-              ${book.related ? '<span class="rel-tag">相关</span>' : ""}
-              ${book.year ? `<span class="year">${esc(book.year)}</span>` : ""}
-            </div>
-            <p class="result-meta">
-              <b>${esc(book.author)}</b>${facts.map((f) => `<span class="dot">·</span>${esc(f)}`).join("")}
-            </p>
-            <div class="src-chips">${chips}${more}</div>
-          </div>
-          <div class="score">${ratingCell}</div>
-          <div class="result-actions">
-            <button type="button" class="download-btn" data-dl="${esc(book.id)}">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
-              ${book.txt ? "下载 TXT" : "查找全文"}
-            </button>
-          </div>
-        </article>`;
-      })
-      .join("");
+    const ok = state.sources.filter((s) => s.status === "ok").length;
+    const full = state.books.filter(hasFulltext).length;
+    const parts = [
+      `${state.books.length} 条结果`,
+      `用时 ${state.took} 秒`,
+      `${ok} / ${state.sources.length} 个书源可用`
+    ];
+    if (full) parts.push(`${full} 条有全文`);
+    if (state.loose.length) parts.push(`${state.loose.length} 条弱相关`);
+    if (state.dropped) parts.push(`丢弃 ${state.dropped} 条无关`);
+    if (state.partial) parts.push("部分书源未响应");
+    if (state.cached) parts.push("缓存命中");
+    els.summary.textContent = parts.join(" · ");
   }
 
-  function setSummary() {
-    if (state.offline) {
-      els.offlineNote.hidden = false;
-      els.offlineNote.textContent =
-        "公开书源暂时连不上（校园网 / 代理或书源限流），已切换到内置离线书架，仅供预览。";
-      els.summary.textContent = `离线书架 ${state.books.length} 条演示书目 · 未连接公开书源`;
-      return;
-    }
-    els.offlineNote.hidden = true;
-    const ok = state.status.filter((s) => s.status === "ok").length;
-    const fullText = state.books.filter((b) => b.txt).length;
-    els.summary.textContent = `找到 ${state.books.length} 条结果 · 用时 ${state.took || 0} 秒 · ${ok} / ${state.status.length} 个书源可用${
-      fullText ? ` · ${fullText} 条可下载全文` : ""
-    }`;
+  function renderAll() {
+    renderSourceStrip();
+    renderToolbar();
+    renderSummary();
+    renderList();
   }
 
-  /* ---------- 本地离线书架 ---------- */
-  const SHELF = typeof BOOKS !== "undefined" && Array.isArray(BOOKS) ? BOOKS : [];
-
-  const matchBook = (book, q) => {
-    const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const hay = [book.title, book.author, book.cat, book.year, ...(book.tags || [])].join(" ").toLowerCase();
-    return tokens.every((t) => hay.includes(t));
-  };
-
-  function searchShelf(q) {
-    const direct = SHELF.filter((b) => matchBook(b, q));
-
-    let related = [];
-    if (direct.length && direct.length < 4) {
-      const cats = new Set(direct.map((b) => b.cat));
-      const tags = new Set(direct.flatMap((b) => b.tags || []));
-      related = SHELF.filter(
-        (b) => !direct.includes(b) && (cats.has(b.cat) || (b.tags || []).some((t) => tags.has(t)))
-      )
-        .sort((a, b) => b.rating - a.rating)
-        .slice(0, 4 - direct.length)
-        .map((b) => Object.assign({}, b, { related: true }));
+  /* 只更新某一行的状态区，避免下载进度刷新时整页重绘 */
+  function updateRow(book) {
+    const st = rowState.get(book.id);
+    const selector = '.row[data-id="' + String(book.id).replace(/["\\]/g, "\\$&") + '"]';
+    document.querySelectorAll(selector).forEach((row) => {
+      const box = row.querySelector(".row-status");
+      if (box) box.innerHTML = statusHTML(book);
+      const btn = row.querySelector("[data-dl]");
+      if (btn) btn.disabled = !!(st && st.phase === "running");
+    });
+    if (state.current && state.current.id === book.id) {
+      const modalStatus = $("#modalStatus");
+      if (modalStatus) modalStatus.innerHTML = statusHTML(book);
     }
-    return direct.concat(related).map(prepareLocal);
   }
 
   /* ---------- 检索 ---------- */
+
   function scrollToResults() {
-    const top = els.results.getBoundingClientRect().top + window.scrollY - 88;
+    const top = els.results.getBoundingClientRect().top + window.scrollY - 64;
     window.scrollTo({ top: Math.max(top, 0), behavior: "smooth" });
   }
 
-  function fallbackToShelf(q, reason) {
-    state.offline = true;
-    state.took = 0;
-    state.books = searchShelf(q);
-    state.status = SOURCE_LIST.map((s) => ({ id: s.id, name: s.name, status: "offline", count: 0 }));
-    renderSourceStatus();
-    setSummary();
-    renderResults();
-    if (SHELF.length) toast("公开书源不可用，已切换离线书架" + (reason ? "（" + reason + "）" : ""));
+  function startLoadingTicker() {
+    clearInterval(loadingTimer);
+    loadingStarted = Date.now();
+    loadingTimer = setInterval(() => {
+      if (!state.loading) {
+        clearInterval(loadingTimer);
+        return;
+      }
+      const el = $("#loadingText");
+      if (el) {
+        const done = state.sources.filter((s) => s.status !== "idle").length;
+        el.textContent = `已等待 ${((Date.now() - loadingStarted) / 1000).toFixed(1)} 秒 · ${done} / ${SOURCE_LIST.length} 个书源已返回`;
+      }
+      renderSummary();
+    }, 200);
+  }
+
+  function applyResult(ev) {
+    state.books = Array.isArray(ev.books) ? ev.books : [];
+    state.loose = Array.isArray(ev.loose) ? ev.loose : [];
+    state.sources = Array.isArray(ev.sources) ? ev.sources : [];
+    state.dropped = ev.dropped || 0;
+    if (ev.took) state.took = ev.took;
+    state.partial = !!ev.partial;
+    state.cached = !!ev.cached;
+    state.streaming = !!ev.streaming;
+    state.error = "";
+    renderAll();
+  }
+
+  function finish(took, partial, cached) {
+    state.loading = false;
+    state.streaming = false;
+    if (took) state.took = took;
+    state.partial = !!partial;
+    state.cached = !!cached;
+    clearInterval(loadingTimer);
+    renderAll();
+
+    if (location.protocol.startsWith("http")) {
+      history.replaceState(null, "", "?q=" + enc(state.query));
+    }
+    if (!state.books.length && !state.loose.length && !state.error) {
+      toast("没有命中，换个更具体的书名或作者");
+    }
+  }
+
+  async function readStream(res) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+
+    const handle = (line) => {
+      const text = line.trim();
+      if (!text) return;
+      let ev;
+      try {
+        ev = JSON.parse(text);
+      } catch (e) {
+        return;
+      }
+      if (ev.type === "result") applyResult(ev);
+      else if (ev.type === "done") finish(ev.took, ev.partial, ev.cached);
+      else if (ev.type === "error") state.error = ev.message || "检索失败";
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handle(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    }
+    buf += decoder.decode();
+    handle(buf);
+
+    if (state.loading) finish(state.took, state.partial, state.cached);
   }
 
   async function runSearch(raw) {
     const q = String(raw || "").trim();
     if (!q) {
       els.input.focus();
-      toast("请输入书名、作者或关键词");
+      toast("请输入书名或作者");
       return;
     }
 
-    state.query = q;
-    state.filter = "全部";
-    state.sort = "relevance";
-    state.books = [];
-    state.status = [];
-    state.offline = false;
+    if (searchCtrl) searchCtrl.abort();
+    const ctrl = new AbortController();
+    searchCtrl = ctrl;
 
-    document.body.classList.add("has-searched");
+    state.query = q;
+    state.books = [];
+    state.loose = [];
+    state.sources = [];
+    state.dropped = 0;
+    state.took = 0;
+    state.partial = false;
+    state.cached = false;
+    state.streaming = false;
+    state.error = "";
+    state.loading = true;
+    state.filterState = "all";
+    state.filterCat = "全部";
+    state.sort = "relevance";
+    rowState.clear();
+
+    els.input.value = q;
     els.results.hidden = false;
     els.queryText.textContent = q;
-    els.summary.textContent = "正在聚合检索…";
-    if (els.offlineNote) els.offlineNote.hidden = true;
-    if (els.sourceStatus) els.sourceStatus.innerHTML = "";
-
-    document.querySelectorAll(".sort-btn").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.dataset.sort === "relevance");
-    });
-
-    state.loading = true;
-    showLoading();
+    renderAll();
+    startLoadingTicker();
     scrollToResults();
 
-    clearInterval(progressTimer);
-
     try {
-      const res = await fetchWithTimeout("/api/search?q=" + encodeURIComponent(q), 16000);
+      const res = await fetch("/api/search?q=" + enc(q) + "&stream=1", { signal: ctrl.signal });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error((data && data.error && data.error.message) || "HTTP " + res.status);
+      }
       const type = res.headers.get("content-type") || "";
-      if (!res.ok || !/json/i.test(type)) throw new Error("HTTP " + res.status);
-      const data = await res.json();
-      if (!data || !Array.isArray(data.books)) throw new Error("bad payload");
-
-      state.books = data.books.map(prepareRemote);
-      state.status = Array.isArray(data.sources) ? data.sources : [];
-      state.took = data.took || 0;
-
-      renderSourceStatus();
-      setSummary();
-      renderResults();
-
-      if (!state.books.length) toast("这本书还没落在架上，换个关键词试试");
-
-      if (location.protocol.startsWith("http")) {
-        history.replaceState(null, "", "?q=" + encodeURIComponent(q));
+      if (/ndjson/i.test(type) && res.body && res.body.getReader) {
+        await readStream(res);
+      } else {
+        const data = await res.json();
+        applyResult(data);
+        finish(data.took, data.partial, data.cached);
       }
     } catch (err) {
-      const reason = /abort/i.test(String(err && err.message)) ? "请求超时" : "接口不可用";
-      fallbackToShelf(q, reason);
-      if (!SHELF.length) {
-        els.resultList.innerHTML = `
-          <div class="empty">
-            <span class="empty-mark">空</span>
-            <h3>暂时连不上公开书源</h3>
-            <p>请检查网络后重试，或稍后再来。</p>
-            <div class="empty-chips">
-              ${HOT.map((h) => `<button type="button" data-q="${esc(h)}">${esc(h)}</button>`).join("")}
-            </div>
-          </div>`;
-      }
-    } finally {
+      if (ctrl.signal.aborted) return;
       state.loading = false;
+      state.streaming = false;
+      state.error = String((err && err.message) || "检索失败");
+      clearInterval(loadingTimer);
+      renderAll();
+    } finally {
+      if (searchCtrl === ctrl) searchCtrl = null;
     }
   }
 
-  /* ---------- TXT ---------- */
+  /* ---------- 导出 ---------- */
+
   function saveText(text, filename) {
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -423,258 +542,328 @@
     setTimeout(() => URL.revokeObjectURL(url), 3000);
   }
 
-  async function downloadBook(book, trigger) {
-    if (!book || !trigger) return;
-    const original = trigger.innerHTML;
-    trigger.disabled = true;
+  function queryFor(book, cand) {
+    const qs = new URLSearchParams();
+    if (cand) {
+      if (cand.url) qs.set("u", cand.url);
+      if (cand.kind) qs.set("kind", cand.kind);
+      if (cand.identifier) qs.set("id", cand.identifier);
+      if (cand.page) qs.set("page", cand.page);
+    }
+    qs.set("title", book.title || "");
+    if (book.author && book.author !== "佚名") qs.set("author", book.author);
+    return qs.toString();
+  }
 
-    const setLoading = (label) => {
-      trigger.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" style="animation:spin 0.9s linear infinite"><path d="M12 4a8 8 0 1 0 8 8"/></svg> ${label}`;
+  async function readText(res, st, book) {
+    if (!res.body || !res.body.getReader) return await res.text();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let out = "";
+    let last = 0;
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      st.got += value.length;
+      out += decoder.decode(value, { stream: true });
+      const now = Date.now();
+      if (now - last > 250) {
+        last = now;
+        updateRow(book);
+      }
+    }
+    return out + decoder.decode();
+  }
+
+  async function startDownload(book, candIndex) {
+    if (!book) return;
+    const prev = rowState.get(book.id);
+    if (prev && prev.phase === "running") return;
+
+    const cands = book.fulltext || [];
+    const cand = candIndex == null ? null : cands[candIndex] || null;
+    const ctrl = new AbortController();
+    const st = {
+      phase: "running",
+      stage: "resolve",
+      got: 0,
+      ctrl,
+      error: null,
+      candIndex: candIndex == null ? null : candIndex,
+      source: "",
+      verified: false,
+      bytes: 0
     };
-    setLoading("生成中…");
-
-    let text = "";
-    let fullText = false;
-    let viaLookup = false;
-    let lastError = "";
-
-    /* 边收边解码：配合服务端流式输出，按钮上实时显示已下载体量 */
-    const tryLoad = async (qs, ms) => {
-      const res = await fetchWithTimeout("/api/txt?" + qs, ms);
-      const type = res.headers.get("content-type") || "";
-      if (!res.ok || /html/i.test(type)) {
-        /* 服务端会说明具体原因（如扫描件识别失败），记下来给用户看 */
-        if (!/html/i.test(type)) {
-          try {
-            const data = await res.json();
-            if (data && data.error) lastError = String(data.error);
-          } catch (e) { /* 错误体不是 JSON 就保持静默 */ }
-        }
-        return "";
-      }
-
-      if (!res.body || typeof res.body.getReader !== "function") {
-        const body = await res.text();
-        return body.trim().length > 0 ? body : "";
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let out = "";
-      let got = 0;
-      let lastPaint = 0;
-
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        got += chunk.value.length;
-        out += decoder.decode(chunk.value, { stream: true });
-
-        const now = Date.now();
-        if (now - lastPaint > 400) {
-          lastPaint = now;
-          setLoading("下载中 " + Math.max(1, Math.round(got / 1024)) + " KB…");
-        }
-      }
-      out += decoder.decode();
-
-      return out.trim().length > 0 ? out : "";
-    };
-
-    if (book.txt) {
-      try {
-        text = await tryLoad(
-          "u=" + encodeURIComponent(book.txt) +
-          "&title=" + encodeURIComponent(book.title || "") +
-          "&author=" + encodeURIComponent(book.author && book.author !== "佚名" ? book.author : ""),
-          40000
-        );
-        fullText = !!text;
-      } catch (e) { /* 落入下一步兜底 */ }
-    }
-
-    /* 该书源没给正文地址时，按书名+作者去 维基文库 / Internet Archive 兜底检索全文 */
-    if (!fullText && book.title) {
-      setLoading("检索全文中…");
-      try {
-        text = await tryLoad(
-          "title=" + encodeURIComponent(book.title) +
-          "&author=" + encodeURIComponent(book.author && book.author !== "佚名" ? book.author : ""),
-          40000
-        );
-        fullText = !!text;
-        viaLookup = fullText;
-      } catch (e) { /* 落入书目信息兜底 */ }
-    }
-
-    /* 找不到全文时不再导出书目文件，只给出明确原因 */
-    if (!fullText) {
-      trigger.disabled = false;
-      trigger.innerHTML = original;
-      toast(
-        /未能识别出可读文本/.test(lastError)
-          ? `《${book.title}》只有扫描件，且扫描质量太差、识别不出可读文字，已放弃下载`
-          : /no fulltext found/.test(lastError)
-            ? `《${book.title}》在公开书源里没有可下载的全文，只有书目信息`
-            : book.txt
-              ? `《${book.title}》的书源原件取不到正文，可能已下架或被限流，稍后可再试`
-              : `《${book.title}》没有可下载全文：该书仍在版权保护期，公开书源只提供书目`,
-        6000
-      );
-      return;
-    }
+    rowState.set(book.id, st);
+    updateRow(book);
 
     try {
-      const name = `《${book.title}》 ${book.author} · 全文.txt`;
-      saveText(text, name);
-      toast(
-        viaLookup
-          ? `已检索到《${book.title}》全文（${Math.round(text.length / 1000)} 千字）`
-          : `《${book.title}》全文 TXT 已保存（${Math.round(text.length / 1000)} 千字）`
-      );
-    } finally {
-      trigger.disabled = false;
-      trigger.innerHTML = original;
+      const res = await fetch("/api/txt?" + queryFor(book, cand), { signal: ctrl.signal });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        st.phase = "error";
+        st.error = (data && data.error) || {
+          code: "upstream",
+          stage: "fetch",
+          message: "导出失败（HTTP " + res.status + "）"
+        };
+        updateRow(book);
+        return;
+      }
+
+      st.source = res.headers.get("x-moku-source") || "";
+      st.verified = res.headers.get("x-moku-verified") === "1";
+      st.stage = "stream";
+      updateRow(book);
+
+      const text = await readText(res, st, book);
+      if (!text || !text.trim()) {
+        st.phase = "error";
+        st.error = { code: "no_fulltext", stage: "verify", message: "拿到的正文是空的", hint: "该书源这次没有返回可用文本" };
+        updateRow(book);
+        return;
+      }
+
+      saveText(text, `《${book.title}》 ${book.author} · 全文.txt`);
+      st.phase = "done";
+      st.bytes = text.length;
+      updateRow(book);
+      toast(`《${book.title}》已导出（${Math.round(text.length / 1000)} 千字）`);
+    } catch (e) {
+      st.phase = "error";
+      st.error = ctrl.signal.aborted
+        ? { code: "aborted", stage: st.stage, message: "已取消导出", hint: "" }
+        : {
+            code: "upstream",
+            stage: "fetch",
+            message: String((e && e.message) || "网络错误"),
+            hint: "稍后重试，或换一个书源"
+          };
+      updateRow(book);
     }
   }
 
-  /* ---------- 详情弹窗 ---------- */
+  /* ---------- 弹窗 ---------- */
+
+  function openDialog(dlg) {
+    if (typeof dlg.showModal === "function") {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute("open", "");
+    }
+  }
+
   function openBook(book) {
     state.current = book;
-    $("#modalCover").innerHTML = coverHTML(book);
-    $("#modalCat").textContent = book.cat + (book.year ? " · " + book.year : "");
-    $("#modalTitle").textContent = book.title;
-    $("#modalAuthor").textContent = book.author;
-    $("#modalBlurb").textContent = book.blurb || "该书源未提供简介。";
-    $("#modalWords").textContent = book.pages ? book.pages + " 页" : "未提供";
-    $("#modalRating").textContent = book.rating ? book.rating.toFixed(1) + " / 10" : "暂无评分";
-    $("#modalSize").textContent = book.txt ? "可下载全文" : "可检索全文";
-    $("#modalYear").textContent = book.year ? String(book.year) : "—";
-    $("#modalSources").innerHTML = book.sources
-      .map((s) =>
-        s.site
-          ? `<a class="src-chip src-chip-link" href="${esc(s.site)}" target="_blank" rel="noopener">${esc(s.name)}</a>`
-          : `<span class="src-chip">${esc(s.name)}</span>`
-      )
-      .join("");
+    const cands = book.fulltext || [];
+    const links = book.links || [];
 
-    const link = $("#modalLink");
-    if (book.link) {
-      link.href = book.link;
-      link.hidden = false;
-    } else {
-      link.hidden = true;
-      link.removeAttribute("href");
-    }
+    els.modalBody.innerHTML = `
+      <p class="sheet-kicker">${esc(book.cat || "其他")}${book.year ? " · " + esc(book.year) : ""} · ${esc(
+        LEVEL_LABEL[matchLevel(book)] || "相关"
+      )}</p>
+      <h2 id="modalTitle">${esc(book.title)}</h2>
+      <p class="sheet-author">${esc(book.author)}${
+        book.authorAlt && book.authorAlt.length ? `<span>（也写作 ${esc(book.authorAlt.join(" / "))}）</span>` : ""
+      }</p>
+      <dl class="facts">
+        <div><dt>评分</dt><dd>${book.rating ? book.rating.toFixed(1) : "—"}</dd></div>
+        <div><dt>页数</dt><dd>${book.pages ? book.pages : "—"}</dd></div>
+        <div><dt>年份</dt><dd>${book.year || "—"}</dd></div>
+        <div><dt>书源</dt><dd>${(book.sources || []).length}</dd></div>
+      </dl>
+      <p class="sheet-blurb">${esc(book.blurb || "该书源未提供简介。")}</p>
 
-    const dl = $("#modalDownload");
-    dl.disabled = false;
-    dl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg> ${
-      book.txt ? "下载 TXT 全文" : "查找全文"
-    }`;
+      <h3 class="sheet-h">全文候选</h3>
+      <ul class="cand-list">
+        ${
+          cands.length
+            ? cands
+                .map(
+                  (c, i) => `<li>
+                    <span class="cand-name">${esc(c.sourceName || c.source || "未知书源")}</span>
+                    <span class="badge ${
+                      c.certainty === "verified" ? "badge-full" : c.certainty === "likely" ? "badge-likely" : "badge-weak"
+                    }">${esc(CERT_LABEL[c.certainty] || "待校验")}</span>
+                    <button type="button" class="btn-ghost" data-cand="${i}">导出</button>
+                  </li>`
+                )
+                .join("")
+            : '<li class="cand-none">这本书没有可直接导出的正文地址，可以按书名去 Internet Archive 与中文维基文库兜底检索。</li>'
+        }
+      </ul>
+      <div class="sheet-actions">
+        <button type="button" class="btn-primary" data-cand-main>${cands.length ? "下载 TXT" : "按书名查找全文"}</button>
+      </div>
+      <div class="sheet-status" id="modalStatus">${statusHTML(book)}</div>
 
-    els.bookModal.hidden = false;
-    document.body.classList.add("no-scroll");
+      <h3 class="sheet-h">书源链接</h3>
+      <ul class="link-list">
+        ${
+          links.length
+            ? links
+                .map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)} ↗</a></li>`)
+                .join("")
+            : '<li class="cand-none">没有可打开的原书源链接。</li>'
+        }
+      </ul>`;
+
+    openDialog(els.bookModal);
   }
 
   function openSources() {
-    const statusById = {};
-    state.status.forEach((s) => (statusById[s.id] = s.status));
-    els.sourceGrid.innerHTML = SOURCE_LIST.map((s) => {
-      const st = statusById[s.id];
-      const cls = st === "ok" ? "" : st ? " is-off" : "";
-      return `<a class="source-item${cls}" href="${esc(s.site)}" target="_blank" rel="noopener">
-        <span class="source-name">${esc(s.name)}<em>${esc(s.note)}</em></span>
-        <i></i>
+    const byId = {};
+    state.sources.forEach((s) => {
+      byId[s.id] = s;
+    });
+
+    els.sourceGrid.innerHTML = SOURCE_LIST.map((def) => {
+      const s = byId[def.id];
+      return `<a class="src-row" href="${esc(def.site)}" target="_blank" rel="noopener">
+        <span class="src-name">${esc(def.name)}<em>${esc(def.note)}</em></span>
+        <span class="src-stat" data-status="${esc(s ? s.status : "idle")}">${esc(sourceLong(s))}</span>
+        <span class="src-ms">${s && s.ms ? s.ms + " ms" : "—"}</span>
       </a>`;
     }).join("");
-    els.sourcesModal.hidden = false;
-    document.body.classList.add("no-scroll");
-  }
 
-  function closeModal(modal) {
-    modal.hidden = true;
-    if (!document.querySelector(".modal:not([hidden])")) {
-      document.body.classList.remove("no-scroll");
-    }
+    openDialog(els.sourcesModal);
   }
 
   /* ---------- 事件 ---------- */
+
   els.form.addEventListener("submit", (e) => {
     e.preventDefault();
     runSearch(els.input.value);
   });
 
-  document.querySelectorAll(".hot-chips button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      els.input.value = btn.dataset.q;
-      runSearch(btn.dataset.q);
-    });
-  });
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-q]");
+    if (chip) {
+      runSearch(chip.dataset.q);
+      return;
+    }
 
-  els.filters.addEventListener("click", (e) => {
-    const btn = e.target.closest(".filter-btn");
-    if (!btn) return;
-    state.filter = btn.dataset.cat;
-    renderResults();
-  });
+    const stateBtn = e.target.closest("#stateFilter [data-state]");
+    if (stateBtn) {
+      state.filterState = stateBtn.dataset.state;
+      state.filterCat = "全部";
+      renderToolbar();
+      renderList();
+      return;
+    }
 
-  document.querySelectorAll(".sort-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.sort = btn.dataset.sort;
-      document.querySelectorAll(".sort-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
-      if (state.books.length) renderResults();
-    });
-  });
+    const catBtn = e.target.closest("#catFilter [data-cat]");
+    if (catBtn) {
+      state.filterCat = catBtn.dataset.cat;
+      renderToolbar();
+      renderList();
+      return;
+    }
 
-  els.resultList.addEventListener("click", (e) => {
+    const sortBtn = e.target.closest("#sortFilter [data-sort]");
+    if (sortBtn) {
+      state.sort = sortBtn.dataset.sort;
+      renderToolbar();
+      renderList();
+      return;
+    }
+
     const dl = e.target.closest("[data-dl]");
     if (dl) {
-      const book = state.books.find((b) => b.id === dl.dataset.dl);
-      downloadBook(book, dl);
+      const book = findBook(dl.dataset.dl);
+      if (book) startDownload(book, hasFulltext(book) ? 0 : null);
       return;
     }
-    const emptyChip = e.target.closest(".empty-chips button");
-    if (emptyChip) {
-      els.input.value = emptyChip.dataset.q;
-      runSearch(emptyChip.dataset.q);
-      return;
-    }
-    const row = e.target.closest(".result");
-    if (row) {
-      const book = state.books.find((b) => b.id === row.dataset.id);
+
+    const open = e.target.closest("[data-open]");
+    if (open) {
+      const book = findBook(open.dataset.open);
       if (book) openBook(book);
+      return;
+    }
+
+    const cancel = e.target.closest("[data-cancel]");
+    if (cancel) {
+      const st = rowState.get(cancel.dataset.cancel);
+      if (st && st.ctrl) st.ctrl.abort();
+      return;
+    }
+
+    const again = e.target.closest("[data-again]");
+    if (again) {
+      const book = findBook(again.dataset.again);
+      const st = rowState.get(again.dataset.again);
+      if (book) startDownload(book, st ? st.candIndex : null);
+      return;
+    }
+
+    const next = e.target.closest("[data-next]");
+    if (next) {
+      const book = findBook(next.dataset.next);
+      const st = rowState.get(next.dataset.next);
+      if (book) startDownload(book, st && st.candIndex != null ? st.candIndex + 1 : 0);
+      return;
+    }
+
+    const clear = e.target.closest("[data-clear]");
+    if (clear) {
+      const book = findBook(clear.dataset.clear);
+      rowState.delete(clear.dataset.clear);
+      if (book) updateRow(book);
+      return;
+    }
+
+    const retry = e.target.closest("[data-retry]");
+    if (retry) {
+      runSearch(state.query);
+      return;
+    }
+
+    const reset = e.target.closest("[data-reset]");
+    if (reset) {
+      state.filterState = "all";
+      state.filterCat = "全部";
+      renderToolbar();
+      renderList();
+      return;
+    }
+
+    const cand = e.target.closest("[data-cand]");
+    if (cand && state.current) {
+      startDownload(state.current, Number(cand.dataset.cand));
+      return;
+    }
+
+    const candMain = e.target.closest("[data-cand-main]");
+    if (candMain && state.current) {
+      startDownload(state.current, hasFulltext(state.current) ? 0 : null);
     }
   });
 
-  $("#modalDownload").addEventListener("click", (e) => {
-    downloadBook(state.current, e.currentTarget);
-  });
-
-  document.querySelectorAll("[data-close]").forEach((el) => {
-    el.addEventListener("click", () => closeModal(el.closest(".modal")));
+  [els.bookModal, els.sourcesModal].forEach((dlg) => {
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+    });
   });
 
   $("#openSources").addEventListener("click", openSources);
   $("#footSources").addEventListener("click", openSources);
 
   document.addEventListener("keydown", (e) => {
-    const inField = /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
-    if (e.key === "/" && !inField) {
+    const active = document.activeElement;
+    const inField = !!active && /^(INPUT|TEXTAREA)$/.test(active.tagName);
+    if (e.key === "/" && !inField && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       els.input.focus();
       els.input.select();
     }
-    if (e.key === "Escape") {
-      const open = document.querySelector(".modal:not([hidden])");
-      if (open) closeModal(open);
-    }
   });
 
-  /* default state */
   const initialQ = new URLSearchParams(location.search).get("q");
   if (initialQ) {
     els.input.value = initialQ;
-    setTimeout(() => runSearch(initialQ), 300);
+    setTimeout(() => runSearch(initialQ), 200);
   }
 })();
