@@ -91,9 +91,16 @@ async function collect({ query, env, variantsReady, onUpdate }) {
   return { items: state.items, reports: sortReports(state.reports.concat(pending)) };
 }
 
-function buildPayload(q, query, collected, started) {
+/* Google Books 没配 key 时必然配额受限，属于已知降级，不该让结果算「残缺」而放弃缓存 */
+function isKnownDegraded(report, env) {
+  return report.id === "googlebooks" && report.status === "quota" && !(env && env.GOOGLE_BOOKS_KEY);
+}
+
+function buildPayload(q, query, collected, started, env) {
   const ranked = rankAndMerge(collected.items, query);
-  const partial = collected.reports.some((r) => r.status !== "ok" && r.status !== "skipped");
+  const partial = collected.reports.some(
+    (r) => r.status !== "ok" && r.status !== "skipped" && !isKnownDegraded(r, env)
+  );
   return {
     query: q,
     sources: collected.reports,
@@ -150,7 +157,7 @@ function streamResponse({ q, query, env, cacheKey, cached, variantsReady }) {
           }
         });
 
-        const payload = buildPayload(q, query, collected, started);
+        const payload = buildPayload(q, query, collected, started, env);
         send(Object.assign({ type: "result" }, payload));
         send({ type: "done", took: payload.took, partial: payload.partial });
         if (!payload.partial) await putCache(cacheKey, payload);
@@ -201,7 +208,7 @@ export async function onRequestGet(context) {
 
   const started = Date.now();
   const collected = await collect({ query, env, variantsReady });
-  const payload = buildPayload(q, query, collected, started);
+  const payload = buildPayload(q, query, collected, started, env);
   if (!payload.partial) await putCache(cacheKey, payload);
   return jsonResponse(payload, 200, payload.partial ? 0 : FULL_TTL);
 }
