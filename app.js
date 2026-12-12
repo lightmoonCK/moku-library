@@ -26,6 +26,8 @@
   const els = {
     form: $("#searchForm"),
     input: $("#q"),
+    searchRow: $("#searchForm .search-row"),
+    progress: $("#progress"),
     results: $("#results"),
     queryText: $("#queryText"),
     summary: $("#summaryText"),
@@ -37,6 +39,7 @@
     looseBox: $("#looseBox"),
     srcSummary: $("#srcSummary"),
     toast: $("#toast"),
+    toastText: $("#toast .toast-text"),
     bookModal: $("#bookModal"),
     modalBody: $("#modalBody"),
     sourcesModal: $("#sourcesModal"),
@@ -62,6 +65,8 @@
   };
 
   const rowState = new Map();
+  const prevStatus = {};
+  let scoreMax = 1;
   let searchCtrl = null;
   let toastTimer = null;
   let loadingTimer = null;
@@ -70,10 +75,19 @@
   /* ---------- 小工具 ---------- */
 
   function toast(msg, ms) {
-    els.toast.textContent = msg;
+    const dur = ms || 3600;
+    els.toastText.textContent = msg;
+    els.toast.style.setProperty("--toast-ms", dur + "ms");
+    els.toast.classList.remove("show");
+    void els.toast.offsetWidth;
     els.toast.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => els.toast.classList.remove("show"), ms || 3600);
+    toastTimer = setTimeout(() => els.toast.classList.remove("show"), dur);
+  }
+
+  function setBusy(on) {
+    els.form.classList.toggle("is-busy", on);
+    els.progress.classList.toggle("is-on", on);
   }
 
   const findBook = (id) => state.books.find((b) => b.id === id) || state.loose.find((b) => b.id === id) || null;
@@ -122,17 +136,36 @@
 
   /* ---------- 渲染 ---------- */
 
+  const srcHTML = (s) =>
+    `<span class="src" data-id="${esc(s.id)}" data-status="${esc(s.status)}" title="${esc(sourceLong(s))}"><i></i><b>${esc(
+      s.name
+    )}</b><em>${esc(sourceShort(s))}</em></span>`;
+
   function renderSourceStrip() {
     const list = state.sources.length
       ? state.sources
       : SOURCE_LIST.map((d) => ({ id: d.id, name: d.name, status: "idle", count: 0, ms: 0 }));
 
-    els.sourceStatus.innerHTML = list
-      .map(
-        (s) =>
-          `<span class="src" data-status="${esc(s.status)}" title="${esc(sourceLong(s))}"><i></i><b>${esc(s.name)}</b><em>${esc(sourceShort(s))}</em></span>`
-      )
-      .join("");
+    /* 复用节点：只改状态与文字，状态变了才点一下，不整条重绘 */
+    const nodes = Array.from(els.sourceStatus.children);
+    const reusable = nodes.length === list.length && list.every((s, i) => nodes[i].dataset.id === s.id);
+    if (!reusable) els.sourceStatus.innerHTML = list.map(srcHTML).join("");
+
+    Array.from(els.sourceStatus.children).forEach((node, i) => {
+      const s = list[i];
+      const changed = prevStatus[s.id] !== undefined && prevStatus[s.id] !== s.status;
+      node.dataset.status = s.status;
+      node.title = sourceLong(s);
+      const name = node.querySelector("b");
+      const short = node.querySelector("em");
+      if (name) name.textContent = s.name;
+      if (short) short.textContent = sourceShort(s);
+      if (changed) {
+        node.classList.add("is-changed");
+        setTimeout(() => node.classList.remove("is-changed"), 520);
+      }
+      prevStatus[s.id] = s.status;
+    });
 
     const okCount = state.sources.filter((s) => s.status === "ok").length;
     els.srcSummary.textContent = state.sources.length
@@ -195,16 +228,32 @@
     return list;
   }
 
+  const STAGE_ORDER = ["resolve", "verify", "stream"];
+  const STAGE_LABEL = { resolve: "解析", verify: "校验", stream: "传输" };
+  const statusKey = (st) => (!st ? "" : st.phase + ":" + (st.phase === "running" ? st.stage : ""));
+  const sizeText = (st) => (st.got ? Math.max(1, Math.round(st.got / 1024)) + " KB" : "");
+  const dlLabel = (book, st) =>
+    st && st.phase === "running"
+      ? '<span class="spin" aria-hidden="true"></span>导出中'
+      : hasFulltext(book)
+      ? "下载 TXT"
+      : "查找全文";
+
   function statusHTML(book) {
     const st = rowState.get(book.id);
     if (!st) return "";
 
     if (st.phase === "running") {
-      const stage = st.stage === "resolve" ? "解析正文地址" : st.stage === "verify" ? "校验正文" : "传输正文";
+      const at = Math.max(0, STAGE_ORDER.indexOf(st.stage));
+      const steps = STAGE_ORDER.map((key, i) => {
+        const cls = i < at ? "is-done" : i === at ? "is-active" : "";
+        const spin = i === at ? '<span class="spin" aria-hidden="true"></span>' : "";
+        return `<li class="dl-step ${cls}">${spin}<span>${STAGE_LABEL[key]}</span></li>`;
+      }).join("");
       return `<div class="dl">
-        <span class="dl-stage">${stage}</span>
+        <ol class="dl-steps" aria-label="导出进度">${steps}</ol>
         <span class="dl-bar"><i></i></span>
-        <span class="dl-size">${st.got ? Math.max(1, Math.round(st.got / 1024)) + " KB" : ""}</span>
+        <span class="dl-size">${sizeText(st)}</span>
         <button type="button" class="dl-cancel" data-cancel="${esc(book.id)}">取消</button>
       </div>`;
     }
@@ -244,9 +293,12 @@
       : '<b class="score-na">—</b><span>暂无评分</span>';
 
     const st = rowState.get(book.id);
+    const key = statusKey(st);
     const running = !!(st && st.phase === "running");
+    const score = (book.match && book.match.score) || 0;
+    const width = Math.round(Math.min(1, score / scoreMax) * 100);
 
-    return `<article class="row" data-id="${esc(book.id)}">
+    return `<article class="row" data-id="${esc(book.id)}" data-phase="${key}">
       <span class="row-idx">${String(i + 1).padStart(3, "0")}</span>
       ${coverHTML(book)}
       <div class="row-info">
@@ -258,18 +310,19 @@
         ${fulltextBadge(book)}
         <span class="badge badge-match">${esc(LEVEL_LABEL[matchLevel(book)] || "相关")}</span>
       </div>
-      <div class="row-score">${rating}</div>
+      <div class="row-score" title="相关度 ${score}">${rating}<span class="score-bar"><i style="width:${width}%"></i></span></div>
       <div class="row-actions">
-        <button type="button" class="btn-dl" data-dl="${esc(book.id)}"${running ? " disabled" : ""}>${
-          hasFulltext(book) ? "下载 TXT" : "查找全文"
-        }</button>
+        <button type="button" class="btn-dl" data-dl="${esc(book.id)}" data-key="${key}"${running ? " disabled" : ""}>${dlLabel(
+      book,
+      st
+    )}</button>
         <button type="button" class="btn-ghost" data-open="${esc(book.id)}">详情</button>
       </div>
-      <div class="row-status">${statusHTML(book)}</div>
+      <div class="row-status" data-key="${key}">${statusHTML(book)}</div>
     </article>`;
   }
 
-  function renderLoose() {
+  function renderLoose(known, start) {
     if (state.filterState === "weak" || !state.loose.length) {
       els.looseBox.hidden = true;
       els.looseBox.innerHTML = "";
@@ -280,6 +333,7 @@
         <h3>相关度较低的结果</h3>
         <span>${state.loose.length} 条 · 只在标签或简介里命中查询词</span>
       </div>${state.loose.map((b, i) => rowHTML(b, i)).join("")}`;
+    if (known) markRows(els.looseBox, known, start || 0);
   }
 
   function renderLoading() {
@@ -316,18 +370,50 @@
     els.looseBox.innerHTML = "";
   }
 
-  function renderList() {
+  /* 新出现的行做交错入场；已经在场的行保持不动，避免流式刷新时整页闪 */
+  function markRows(root, known, start) {
+    let n = start || 0;
+    root.querySelectorAll(".row").forEach((row) => {
+      if (known.has(row.dataset.id)) return;
+      row.style.setProperty("--i", String(Math.min(n, 8)));
+      row.classList.add("is-new");
+      n++;
+    });
+    return n;
+  }
+
+  function reflow() {
+    els.resultList.classList.remove("is-reflow");
+    void els.resultList.offsetWidth;
+    els.resultList.classList.add("is-reflow");
+  }
+
+  function updateScoreMax() {
+    scoreMax = state.books.concat(state.loose).reduce((m, b) => Math.max(m, (b.match && b.match.score) || 0), 1);
+  }
+
+  function renderList(animateNew) {
     if (state.loading && !state.books.length && !state.loose.length) {
       renderLoading();
       return;
     }
+    updateScoreMax();
     const view = visibleBooks();
     if (!view.length) {
       renderEmpty();
       return;
     }
+    const known =
+      animateNew === false
+        ? null
+        : new Set(
+            Array.from(els.resultList.querySelectorAll(".row"))
+              .concat(Array.from(els.looseBox.querySelectorAll(".row")))
+              .map((r) => r.dataset.id)
+          );
     els.resultList.innerHTML = view.map((b, i) => rowHTML(b, i)).join("");
-    renderLoose();
+    const next = known ? markRows(els.resultList, known, 0) : 0;
+    renderLoose(known, next);
   }
 
   function renderSummary() {
@@ -362,19 +448,51 @@
     renderList();
   }
 
-  /* 只更新某一行的状态区，避免下载进度刷新时整页重绘 */
+  /* 只更新某一行的状态区，避免下载进度刷新时整页重绘；
+   * 阶段没变就只改体积数字，不重放入场动效 */
   function updateRow(book) {
     const st = rowState.get(book.id);
+    const key = statusKey(st);
     const selector = '.row[data-id="' + String(book.id).replace(/["\\]/g, "\\$&") + '"]';
     document.querySelectorAll(selector).forEach((row) => {
       const box = row.querySelector(".row-status");
-      if (box) box.innerHTML = statusHTML(book);
+      if (box) {
+        if (box.dataset.key !== key) {
+          box.dataset.key = key;
+          box.innerHTML = statusHTML(book);
+        } else if (st && st.phase === "running") {
+          const size = box.querySelector(".dl-size");
+          if (size) size.textContent = sizeText(st);
+        }
+      }
       const btn = row.querySelector("[data-dl]");
-      if (btn) btn.disabled = !!(st && st.phase === "running");
+      if (btn) {
+        btn.disabled = !!(st && st.phase === "running");
+        if (btn.dataset.key !== key) {
+          btn.dataset.key = key;
+          btn.innerHTML = dlLabel(book, st);
+        }
+      }
+      if (row.dataset.phase !== key) {
+        row.dataset.phase = key;
+        row.classList.remove("is-flash-ok", "is-flash-bad");
+        if (st && (st.phase === "done" || st.phase === "error")) {
+          void row.offsetWidth;
+          row.classList.add(st.phase === "done" ? "is-flash-ok" : "is-flash-bad");
+        }
+      }
     });
     if (state.current && state.current.id === book.id) {
       const modalStatus = $("#modalStatus");
-      if (modalStatus) modalStatus.innerHTML = statusHTML(book);
+      if (modalStatus) {
+        if (modalStatus.dataset.key !== key) {
+          modalStatus.dataset.key = key;
+          modalStatus.innerHTML = statusHTML(book);
+        } else if (st && st.phase === "running") {
+          const size = modalStatus.querySelector(".dl-size");
+          if (size) size.textContent = sizeText(st);
+        }
+      }
     }
   }
 
@@ -418,6 +536,7 @@
   function finish(took, partial, cached) {
     state.loading = false;
     state.streaming = false;
+    setBusy(false);
     if (took) state.took = took;
     state.partial = !!partial;
     state.cached = !!cached;
@@ -471,6 +590,9 @@
     const q = String(raw || "").trim();
     if (!q) {
       els.input.focus();
+      els.searchRow.classList.remove("is-shake");
+      void els.searchRow.offsetWidth;
+      els.searchRow.classList.add("is-shake");
       toast("请输入书名或作者");
       return;
     }
@@ -498,6 +620,7 @@
     els.input.value = q;
     els.results.hidden = false;
     els.queryText.textContent = q;
+    setBusy(true);
     renderAll();
     startLoadingTicker();
     scrollToResults();
@@ -520,6 +643,7 @@
       if (ctrl.signal.aborted) return;
       state.loading = false;
       state.streaming = false;
+      setBusy(false);
       state.error = String((err && err.message) || "检索失败");
       clearInterval(loadingTimer);
       renderAll();
@@ -599,8 +723,17 @@
     rowState.set(book.id, st);
     updateRow(book);
 
+    /* 服务端先解析再校验才回正文，等待期间把阶段往「校验」推进 */
+    st.stageTimer = setTimeout(() => {
+      if (st.phase === "running" && st.stage === "resolve") {
+        st.stage = "verify";
+        updateRow(book);
+      }
+    }, 450);
+
     try {
       const res = await fetch("/api/txt?" + queryFor(book, cand), { signal: ctrl.signal });
+      clearTimeout(st.stageTimer);
       if (!res.ok) {
         const data = await res.json().catch(() => null);
         st.phase = "error";
@@ -632,6 +765,7 @@
       updateRow(book);
       toast(`《${book.title}》已导出（${Math.round(text.length / 1000)} 千字）`);
     } catch (e) {
+      clearTimeout(st.stageTimer);
       st.phase = "error";
       st.error = ctrl.signal.aborted
         ? { code: "aborted", stage: st.stage, message: "已取消导出", hint: "" }
@@ -648,11 +782,23 @@
   /* ---------- 弹窗 ---------- */
 
   function openDialog(dlg) {
+    dlg.classList.remove("is-closing");
     if (typeof dlg.showModal === "function") {
       if (!dlg.open) dlg.showModal();
     } else {
       dlg.setAttribute("open", "");
     }
+  }
+
+  /* 先播退场再真正关闭，Esc、点遮罩、点 × 都走这里 */
+  function closeDialog(dlg) {
+    if (!dlg || !dlg.open || dlg.classList.contains("is-closing")) return;
+    dlg.classList.add("is-closing");
+    setTimeout(() => {
+      if (!dlg.classList.contains("is-closing")) return; /* 退场途中又被打开了 */
+      dlg.classList.remove("is-closing");
+      if (dlg.open) dlg.close();
+    }, 240);
   }
 
   function openBook(book) {
@@ -697,7 +843,7 @@
       <div class="sheet-actions">
         <button type="button" class="btn-primary" data-cand-main>${cands.length ? "下载 TXT" : "按书名查找全文"}</button>
       </div>
-      <div class="sheet-status" id="modalStatus">${statusHTML(book)}</div>
+      <div class="sheet-status" id="modalStatus" data-key="${statusKey(rowState.get(book.id))}">${statusHTML(book)}</div>
 
       <h3 class="sheet-h">书源链接</h3>
       <ul class="link-list">
@@ -739,6 +885,13 @@
   });
 
   document.addEventListener("click", (e) => {
+    const closeBtn = e.target.closest(".sheet-close");
+    if (closeBtn) {
+      e.preventDefault();
+      closeDialog(closeBtn.closest("dialog"));
+      return;
+    }
+
     const chip = e.target.closest("[data-q]");
     if (chip) {
       runSearch(chip.dataset.q);
@@ -750,7 +903,8 @@
       state.filterState = stateBtn.dataset.state;
       state.filterCat = "全部";
       renderToolbar();
-      renderList();
+      renderList(false);
+      reflow();
       return;
     }
 
@@ -758,7 +912,8 @@
     if (catBtn) {
       state.filterCat = catBtn.dataset.cat;
       renderToolbar();
-      renderList();
+      renderList(false);
+      reflow();
       return;
     }
 
@@ -766,7 +921,8 @@
     if (sortBtn) {
       state.sort = sortBtn.dataset.sort;
       renderToolbar();
-      renderList();
+      renderList(false);
+      reflow();
       return;
     }
 
@@ -826,7 +982,8 @@
       state.filterState = "all";
       state.filterCat = "全部";
       renderToolbar();
-      renderList();
+      renderList(false);
+      reflow();
       return;
     }
 
@@ -844,7 +1001,11 @@
 
   [els.bookModal, els.sourcesModal].forEach((dlg) => {
     dlg.addEventListener("click", (e) => {
-      if (e.target === dlg) dlg.close();
+      if (e.target === dlg) closeDialog(dlg);
+    });
+    dlg.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeDialog(dlg);
     });
   });
 
@@ -860,6 +1021,48 @@
       els.input.select();
     }
   });
+
+  /* ---------- 滚动与入场 ---------- */
+
+  function initMotion() {
+    const top = document.querySelector(".top");
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        if (top) top.classList.toggle("is-scrolled", window.scrollY > 8);
+        ticking = false;
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    const reveals = Array.from(document.querySelectorAll(".reveal"));
+    if (!reveals.length) return;
+    const showAll = () => reveals.forEach((el) => el.classList.add("is-in"));
+    try {
+      if (!("IntersectionObserver" in window)) {
+        showAll();
+        return;
+      }
+      const io = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            entry.target.classList.add("is-in");
+            io.unobserve(entry.target);
+          });
+        },
+        { rootMargin: "0px 0px -12% 0px", threshold: 0.1 }
+      );
+      reveals.forEach((el) => io.observe(el));
+    } catch (e) {
+      showAll();
+    }
+  }
+
+  initMotion();
 
   const initialQ = new URLSearchParams(location.search).get("q");
   if (initialQ) {

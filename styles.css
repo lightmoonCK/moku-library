@@ -387,13 +387,6 @@ h1 {
   gap: 12px;
   flex-wrap: wrap;
 }
-.dl-stage {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-2);
-}
 .dl-bar { flex: 1; min-width: 120px; height: 2px; background: var(--line); position: relative; overflow: hidden; }
 .dl-bar i { position: absolute; inset: 0; width: 30%; background: var(--accent); animation: dl-slide 1.1s linear infinite; }
 @keyframes dl-slide {
@@ -656,4 +649,344 @@ dialog.sheet::backdrop { background: rgba(11, 11, 11, 0.32); }
   .nav { gap: 14px; }
   .top-meta span { display: none; }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ============ motion ============ */
+
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-1: 120ms;
+  --dur-2: 240ms;
+  --dur-3: 420ms;
+  --dur-4: 680ms;
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes line-rise { from { transform: translateY(105%); } to { transform: none; } }
+@keyframes draw-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.7); } 100% { transform: scale(1); } }
+@keyframes pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+@keyframes flash { from { opacity: 0.18; } to { opacity: 0; } }
+@keyframes sheet-in { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes sheet-out { from { transform: none; } to { transform: translateX(100%); } }
+@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes progress-run { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+@keyframes toast-bar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes reflow { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes slide-down { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* 顶部进度条：检索进行中 */
+.progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 80;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.progress.is-on { opacity: 1; }
+.progress i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 25%;
+  background: var(--accent);
+  animation: progress-run 1.15s var(--ease-in-out) infinite;
+}
+
+.spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+/* 顶栏 */
+.top {
+  animation: fade 500ms var(--ease-out) both;
+  transition: box-shadow var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+}
+.top.is-scrolled { box-shadow: 0 1px 0 rgba(11, 11, 11, 0.06), 0 10px 28px rgba(11, 11, 11, 0.07); }
+
+.nav a, .nav button { position: relative; transition: color var(--dur-2) var(--ease-out); }
+.nav a:hover, .nav button:hover { border-bottom-color: transparent; }
+.nav a::after, .nav button::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+.nav a:hover::after,
+.nav button:hover::after,
+.nav a:focus-visible::after,
+.nav button:focus-visible::after { transform: scaleX(1); }
+
+/* 首屏入场：纯 CSS 动画收在可见态，脚本失败也不会白屏 */
+.hero-index { animation: rise var(--dur-4) var(--ease-out) both; animation-delay: 60ms; }
+
+h1 .line {
+  display: block;
+  overflow: hidden;
+  padding: 0.06em 0 0.14em;
+  margin: -0.06em 0 -0.14em;
+}
+h1 .line > span { display: inline-block; animation: line-rise 760ms var(--ease-out) both; }
+h1 .line:nth-child(1) > span { animation-delay: 140ms; }
+h1 .line:nth-child(2) > span { animation-delay: 230ms; }
+
+.lede { animation: rise var(--dur-4) var(--ease-out) both; animation-delay: 340ms; }
+.search { animation: rise var(--dur-4) var(--ease-out) both; animation-delay: 430ms; }
+.hero-side .rules > div { animation: rise var(--dur-4) var(--ease-out) both; }
+.hero-side .rules > div:nth-child(1) { animation-delay: 520ms; }
+.hero-side .rules > div:nth-child(2) { animation-delay: 600ms; }
+.hero-side .rules > div:nth-child(3) { animation-delay: 680ms; }
+
+/* 搜索框：聚焦时强调线从左划出，提交空值时抖一下 */
+.search-row { position: relative; transition: border-color var(--dur-2) var(--ease-out); }
+.search-row::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 320ms var(--ease-out);
+}
+.search-row:focus-within::after { transform: scaleX(1); }
+.search-row.is-shake { animation: shake 380ms var(--ease-out); }
+
+/* 按钮：悬停微抬、按下回弹并铺一层墨色 */
+.btn-primary, .btn-dl, .btn-ghost {
+  position: relative;
+  overflow: hidden;
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.btn-primary:hover, .btn-dl:hover { transform: translateY(-1px); }
+.btn-primary:active, .btn-dl:active, .btn-ghost:active { transform: translateY(0) scale(0.97); transition-duration: 80ms; }
+.btn-primary::after, .btn-dl::after, .btn-ghost::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  opacity: 0;
+  transform: scale(0.4);
+  pointer-events: none;
+  transition: opacity var(--dur-3) var(--ease-out), transform var(--dur-3) var(--ease-out);
+}
+.btn-primary:active::after, .btn-dl:active::after, .btn-ghost:active::after {
+  opacity: 0.2;
+  transform: scale(1);
+  transition-duration: 0ms;
+}
+
+.btn-dl { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+
+.btn-primary .lbl { display: inline-flex; align-items: center; gap: 8px; }
+.btn-primary .lbl-busy { display: none; }
+.is-busy .btn-primary { background: var(--ink-2); pointer-events: none; }
+.is-busy .btn-primary .lbl-idle { display: none; }
+.is-busy .btn-primary .lbl-busy { display: inline-flex; }
+
+.chips button {
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.chips button:active { transform: scale(0.96); }
+
+/* 书源状态条：节点复用，状态变了才点一下 */
+.src { transition: background-color var(--dur-2) var(--ease-out); }
+.src i { transition: background-color var(--dur-2) var(--ease-out); }
+.src em { transition: color var(--dur-2) var(--ease-out); }
+.src[data-status="idle"] i { animation: pulse 1.1s var(--ease-in-out) infinite; }
+.src.is-changed { background-color: var(--paper-2); }
+.src.is-changed i { animation: pop 380ms var(--ease-out); }
+
+/* 筛选与排序 */
+.seg button {
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.seg button:active { transform: translateY(1px); }
+.list.is-reflow { animation: reflow 280ms var(--ease-out) both; }
+
+/* 结果行：交错入场、悬停左侧标尺、完成/失败整行闪一下 */
+.row { position: relative; transition: background-color var(--dur-2) var(--ease-out); }
+.row::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  transform: scaleY(0);
+  transform-origin: top center;
+  transition: transform 220ms var(--ease-out);
+}
+.row:hover::before { transform: scaleY(1); }
+.row::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ok);
+  opacity: 0;
+  pointer-events: none;
+}
+.row.is-flash-ok::after { animation: flash 900ms var(--ease-out); }
+.row.is-flash-bad::after { background: var(--bad); animation: flash 900ms var(--ease-out); }
+.row.is-new { animation: rise var(--dur-3) var(--ease-out) both; animation-delay: calc(var(--i, 0) * 45ms); }
+
+.row-score { position: relative; }
+.score-bar { display: block; height: 2px; margin-top: 6px; background: var(--line); overflow: hidden; }
+.score-bar i { display: block; height: 100%; background: var(--ink); transform-origin: left center; }
+.row.is-new .score-bar i {
+  animation: draw-x 700ms var(--ease-out) both;
+  animation-delay: calc(160ms + var(--i, 0) * 45ms);
+}
+
+.cover img { animation: fade 400ms var(--ease-out) both; }
+
+/* 导出状态区：阶段步骤 + 进度条 */
+.row-status > * { animation: slide-down 260ms var(--ease-out) both; }
+.dl-steps { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; }
+.dl-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  transition: color var(--dur-2) var(--ease-out);
+}
+.dl-step + .dl-step::before { content: ""; width: 16px; height: 1px; margin: 0 8px; background: var(--line-2); }
+.dl-step.is-active { color: var(--accent); }
+.dl-step.is-done { color: var(--ink); }
+.dl-step .spin { width: 10px; height: 10px; border-width: 1.5px; }
+
+.dl-done { display: inline-flex; align-items: center; gap: 8px; }
+.dl-done::before {
+  content: "";
+  width: 5px;
+  height: 10px;
+  margin-top: -3px;
+  border-right: 2px solid var(--ok);
+  border-bottom: 2px solid var(--ok);
+  transform: rotate(45deg);
+  animation: pop 380ms var(--ease-out);
+}
+.dl-error { animation: slide-down 240ms var(--ease-out) both, shake 360ms var(--ease-out) 260ms; }
+.dl-actions button { transition: color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out); }
+
+/* 骨架屏 shimmer */
+.loading { animation: fade var(--dur-2) var(--ease-out) both; }
+.sk { position: relative; overflow: hidden; }
+.sk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.78), transparent);
+  transform: translateX(-100%);
+  animation: shimmer 1.3s var(--ease-in-out) infinite;
+}
+
+.empty { animation: rise var(--dur-3) var(--ease-out) both; }
+.empty-actions > * { animation: rise var(--dur-3) var(--ease-out) both; }
+.empty-actions > *:nth-child(1) { animation-delay: 60ms; }
+.empty-actions > *:nth-child(2) { animation-delay: 120ms; }
+.empty-actions > *:nth-child(3) { animation-delay: 180ms; }
+.empty-actions > *:nth-child(4) { animation-delay: 240ms; }
+.empty-actions > *:nth-child(5) { animation-delay: 300ms; }
+
+/* 滚动入场：只有脚本确认可用后才隐藏，失败即全部显示 */
+.has-js .reveal {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 600ms var(--ease-out), transform 600ms var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 90ms);
+}
+.has-js .reveal.is-in { opacity: 1; transform: none; }
+
+/* 抽屉 */
+dialog.sheet[open] { animation: sheet-in var(--dur-3) var(--ease-out) both; }
+dialog.sheet[open]::backdrop { animation: backdrop-in 260ms var(--ease-out) both; }
+dialog.sheet.is-closing { animation: sheet-out 240ms var(--ease-in) both; }
+dialog.sheet.is-closing::backdrop { animation: backdrop-out 200ms var(--ease-in) both; }
+.sheet[open] .sheet-body > * {
+  animation: rise var(--dur-3) var(--ease-out) both;
+  animation-delay: calc(140ms + var(--i, 0) * 45ms);
+}
+.sheet[open] .sheet-body > *:nth-child(1) { --i: 0; }
+.sheet[open] .sheet-body > *:nth-child(2) { --i: 1; }
+.sheet[open] .sheet-body > *:nth-child(3) { --i: 2; }
+.sheet[open] .sheet-body > *:nth-child(4) { --i: 3; }
+.sheet[open] .sheet-body > *:nth-child(5) { --i: 4; }
+.sheet[open] .sheet-body > *:nth-child(6) { --i: 5; }
+.sheet[open] .sheet-body > *:nth-child(7) { --i: 6; }
+.sheet[open] .sheet-body > *:nth-child(8) { --i: 7; }
+.sheet-close { transition: color var(--dur-2) var(--ease-out), transform var(--dur-1) var(--ease-out); }
+.sheet-close:hover { transform: rotate(90deg); }
+.sheet-close:active { transform: rotate(90deg) scale(0.9); }
+
+/* Toast：带一条倒计时线 */
+.toast { display: flex; flex-direction: column; gap: 8px; }
+.toast.show { pointer-events: auto; }
+.toast-bar { display: block; height: 2px; background: rgba(255, 255, 255, 0.24); overflow: hidden; }
+.toast-bar i { display: block; height: 100%; background: var(--accent); transform-origin: left center; }
+.toast.show .toast-bar i { animation: toast-bar var(--toast-ms, 3600ms) linear both; }
+
+/* 减弱动效：位移类全部收敛，进度条与转圈保留但放慢 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .spin, .progress i, .dl-bar i, .loading-bar i, .toast-bar i, .sk::after, .src[data-status="idle"] i {
+    animation-duration: 1.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+  .has-js .reveal { opacity: 1; transform: none; transition: none; }
 }

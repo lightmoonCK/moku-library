@@ -5,9 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>墨库 MOKU · 公开书源检索与全文导出</title>
 <meta name="description" content="墨库：一次检索并行聚合 Project Gutenberg、Open Library、Internet Archive、中文维基文库与 Google Books，命中公开全文可直接导出 UTF-8 TXT。" />
+<script>document.documentElement.classList.add("has-js");</script>
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+
+<div class="progress" id="progress" aria-hidden="true"><i></i></div>
 
 <header class="top">
   <a class="brand" href="#top" aria-label="墨库首页">
@@ -35,14 +38,14 @@
       </div>
 
       <div class="hero-main">
-        <h1>一次检索，<br />把公开全文的书找回来。</h1>
+        <h1><span class="line"><span>一次检索，</span></span><span class="line"><span>把公开全文的书找回来。</span></span></h1>
         <p class="lede">并行聚合 5 个公开书源，按书名与作者去重合并。只有命中公开全文的书才给下载；只有书目的会明确告诉你，不拿别的东西凑数。</p>
 
         <form class="search" id="searchForm" role="search" autocomplete="off">
           <label class="search-label" for="q">书名 · 作者</label>
           <div class="search-row">
             <input id="q" name="q" type="search" placeholder="三体 / 东野圭吾 / 狂人日记" maxlength="48" spellcheck="false" autocomplete="off" aria-label="搜索电子书" />
-            <button type="submit" class="btn-primary">检索</button>
+            <button type="submit" class="btn-primary" id="submitBtn"><span class="lbl lbl-idle">检索</span><span class="lbl lbl-busy"><span class="spin" aria-hidden="true"></span>检索中</span></button>
           </div>
           <div class="search-foot">
             <span class="label">试试</span>
@@ -108,22 +111,22 @@
 
   <section class="about" id="about">
     <div class="grid">
-      <div class="about-head">
+      <div class="about-head reveal">
         <span class="idx">03</span>
         <h2>它怎么工作</h2>
       </div>
       <ol class="steps">
-        <li>
+        <li class="reveal" style="--i:0">
           <span>01</span>
           <h3>并行检索</h3>
           <p>同时向 5 个公开书源发起查询，快源先出结果，慢源不阻塞整体。</p>
         </li>
-        <li>
+        <li class="reveal" style="--i:1">
           <span>02</span>
           <h3>相关性闸门</h3>
           <p>按书名与作者命中打分：精确、相关、弱相关三级；完全无关的直接丢弃。</p>
         </li>
-        <li>
+        <li class="reveal" style="--i:2">
           <span>03</span>
           <h3>校验后导出</h3>
           <p>解析真实正文地址，校验可读性与书名身份，通过后才流式导出 UTF-8 TXT。</p>
@@ -136,9 +139,9 @@
 
 <footer class="foot">
   <div class="grid foot-grid">
-    <span class="foot-brand">墨库 MOKU</span>
-    <span class="foot-note">书目与全文来自各公开书源 · 版权归原作者与书源所有</span>
-    <button type="button" class="link-btn" id="footSources">书源说明</button>
+    <span class="foot-brand reveal">墨库 MOKU</span>
+    <span class="foot-note reveal" style="--i:1">书目与全文来自各公开书源 · 版权归原作者与书源所有</span>
+    <button type="button" class="link-btn reveal" style="--i:2" id="footSources">书源说明</button>
   </div>
 </footer>
 
@@ -160,7 +163,7 @@
   </div>
 </dialog>
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"><span class="toast-text"></span><span class="toast-bar" aria-hidden="true"><i></i></span></div>
 
 <script src="app.js"></script>
 </body>
