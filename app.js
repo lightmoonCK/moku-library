@@ -14,9 +14,7 @@
     { id: "openlibrary", name: "Open Library", site: "https://openlibrary.org", note: "书目元数据 · 评分与页数" },
     { id: "archive", name: "Internet Archive", site: "https://archive.org", note: "扫描本 OCR 全文" },
     { id: "wikisource", name: "中文维基文库", site: "https://zh.wikisource.org", note: "公版中文古籍与名篇" },
-    { id: "googlebooks", name: "Google Books", site: "https://books.google.com", note: "书目 · 简介 · 评分（补充源）" },
-    { id: "doab", name: "DOAB", site: "https://www.doabooks.org", note: "开放获取学术书 · 全文 PDF" },
-    { id: "oapen", name: "OAPEN Library", site: "https://library.oapen.org", note: "开放获取学术书 · 全文 PDF" }
+    { id: "googlebooks", name: "Google Books", site: "https://books.google.com", note: "书目 · 简介 · 评分（补充源）" }
   ];
 
   const HOT = ["三体", "东野圭吾", "狂人日记", "百年孤独", "Pride and Prejudice"];
@@ -104,11 +102,7 @@
     return "guess";
   }
 
-  const isExternal = (cand) => !!(cand && cand.kind === "external");
-
   function fulltextBadge(book) {
-    const list = book.fulltext || [];
-    if (list.length && list.every(isExternal)) return '<span class="badge badge-full">开放获取 · PDF</span>';
     const c = certaintyOf(book);
     if (c === "verified") return '<span class="badge badge-full">全文 · 已校验</span>';
     if (c === "likely") return '<span class="badge badge-likely">全文 · 待校验</span>';
@@ -238,12 +232,12 @@
   const STAGE_LABEL = { resolve: "解析", verify: "校验", stream: "传输" };
   const statusKey = (st) => (!st ? "" : st.phase + ":" + (st.phase === "running" ? st.stage : ""));
   const sizeText = (st) => (st.got ? Math.max(1, Math.round(st.got / 1024)) + " KB" : "");
-  const dlLabel = (book, st) => {
-    if (st && st.phase === "running") return '<span class="spin" aria-hidden="true"></span>导出中';
-    const first = (book.fulltext || [])[0];
-    if (isExternal(first)) return "打开全文 ↗";
-    return hasFulltext(book) ? "下载 TXT" : "查找全文";
-  };
+  const dlLabel = (book, st) =>
+    st && st.phase === "running"
+      ? '<span class="spin" aria-hidden="true"></span>导出中'
+      : hasFulltext(book)
+      ? "下载 TXT"
+      : "查找全文";
 
   function statusHTML(book) {
     const st = rowState.get(book.id);
@@ -838,12 +832,8 @@
                     <span class="cand-name">${esc(c.sourceName || c.source || "未知书源")}</span>
                     <span class="badge ${
                       c.certainty === "verified" ? "badge-full" : c.certainty === "likely" ? "badge-likely" : "badge-weak"
-                    }">${esc(isExternal(c) ? "开放获取" : CERT_LABEL[c.certainty] || "待校验")}</span>
-                    ${
-                      isExternal(c)
-                        ? `<a class="btn-ghost" href="${esc(c.url)}" target="_blank" rel="noopener">打开 ↗</a>`
-                        : `<button type="button" class="btn-ghost" data-cand="${i}">导出</button>`
-                    }
+                    }">${esc(CERT_LABEL[c.certainty] || "待校验")}</span>
+                    <button type="button" class="btn-ghost" data-cand="${i}">导出</button>
                   </li>`
                 )
                 .join("")
@@ -851,9 +841,7 @@
         }
       </ul>
       <div class="sheet-actions">
-        <button type="button" class="btn-primary" data-cand-main>${
-          cands.length ? (isExternal(cands[0]) ? "打开全文 PDF ↗" : "下载 TXT") : "按书名查找全文"
-        }</button>
+        <button type="button" class="btn-primary" data-cand-main>${cands.length ? "下载 TXT" : "按书名查找全文"}</button>
       </div>
       <div class="sheet-status" id="modalStatus" data-key="${statusKey(rowState.get(book.id))}">${statusHTML(book)}</div>
 
@@ -941,13 +929,7 @@
     const dl = e.target.closest("[data-dl]");
     if (dl) {
       const book = findBook(dl.dataset.dl);
-      if (!book) return;
-      const first = (book.fulltext || [])[0];
-      if (isExternal(first)) {
-        window.open(first.url, "_blank", "noopener");
-        return;
-      }
-      startDownload(book, hasFulltext(book) ? 0 : null);
+      if (book) startDownload(book, hasFulltext(book) ? 0 : null);
       return;
     }
 
@@ -1013,11 +995,6 @@
 
     const candMain = e.target.closest("[data-cand-main]");
     if (candMain && state.current) {
-      const first = (state.current.fulltext || [])[0];
-      if (isExternal(first)) {
-        window.open(first.url, "_blank", "noopener");
-        return;
-      }
       startDownload(state.current, hasFulltext(state.current) ? 0 : null);
     }
   });
